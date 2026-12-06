@@ -1,0 +1,223 @@
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::net::SocketAddrV4;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use roxmltree::{Document, Node};
+use tempfile::NamedTempFile;
+use ureq::http::Response;
+use ureq::{Agent, Body};
+
+const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+pub fn sync(address: SocketAddrV4, output: &Path) -> Result<()> {
+    let base = format!("http://{address}");
+    let agent: Agent = Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(300)))
+        .build()
+        .into();
+
+    let xml = get(&agent, &format!("{base}/?custom=1&cmd=3015"))
+        .context("requesting the camera file list")?
+        .body_mut()
+        .with_config()
+        .limit(16 * 1024 * 1024)
+        .read_to_string()
+        .context("reading the camera file list")?;
+    let listing = Document::parse(&xml).context("parsing the camera file list")?;
+    let root = listing.root_element();
+    if let Some(status) = field(root, "Status") {
+        ensure!(status == "0", "camera returned file-list status {status}");
+    }
+    let mut entries = root
+        .descendants()
+        .filter(|node| node.has_tag_name("File"))
+        .peekable();
+    ensure!(
+        entries.peek().is_some() || root.has_tag_name("LIST"),
+        "unrecognized camera file-list response: <{}>",
+        root.tag_name().name()
+    );
+
+    let (mut downloaded, mut skipped, mut failed) = (0, 0, 0);
+    for entry in entries {
+        let name = field(entry, "NAME").unwrap_or("<missing NAME>");
+        match Recording::from_entry(entry).and_then(|file| file.download(&agent, &base, output)) {
+            Ok(true) => {
+                downloaded += 1;
+                eprintln!("Downloaded {name:?}");
+            }
+            Ok(false) => skipped += 1,
+            Err(error) => {
+                failed += 1;
+                eprintln!("Recording {name:?}: {error:#}");
+            }
+        }
+    }
+    eprintln!("{downloaded} downloaded, {skipped} already present, {failed} failed");
+    ensure!(failed == 0, "could not sync {failed} recording(s)");
+    Ok(())
+}
+
+fn get(agent: &Agent, url: &str) -> Result<Response<Body>> {
+    let response = agent.get(url).call()?;
+    ensure!(
+        response.status() == 200,
+        "unexpected HTTP status {}",
+        response.status()
+    );
+    Ok(response)
+}
+
+struct Recording<'a> {
+    path: Vec<&'a str>,
+    timestamp: Option<String>,
+    size: Option<u64>,
+}
+
+impl<'a> Recording<'a> {
+    fn from_entry(node: Node<'a, '_>) -> Result<Self> {
+        let name = field(node, "NAME").context("missing NAME")?;
+        ensure!(valid_segment(name), "invalid recording name {name:?}");
+        let path = field(node, "FPATH")
+            .and_then(|path| dcim_path(path, name))
+            .unwrap_or_else(|| vec!["DCIM", "MOVIE", name]);
+        let timestamp = field(node, "TIME")
+            .filter(|time| !time.is_empty())
+            .map(|time| {
+                utf8_percent_encode(&time.replace(['/', ':', ' '], "-"), PATH_SEGMENT).to_string()
+            });
+        let size = field(node, "SIZE")
+            .map(str::parse)
+            .transpose()
+            .context("invalid SIZE in file list")?;
+        Ok(Self {
+            path,
+            timestamp,
+            size,
+        })
+    }
+
+    fn download(&self, agent: &Agent, base: &str, output: &Path) -> Result<bool> {
+        let (directory, destination) = self.local_path(output)?;
+        if self.already_present(&destination)? {
+            return Ok(false);
+        }
+
+        fs::create_dir_all(&directory)?;
+        let temporary = self.fetch(agent, base, &directory)?;
+        match temporary.persist_noclobber(&destination) {
+            Ok(_) => Ok(true),
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+                ensure!(
+                    self.already_present(&destination)?,
+                    "destination disappeared during sync"
+                );
+                Ok(false)
+            }
+            Err(error) => {
+                Err(error.error).with_context(|| format!("saving {}", destination.display()))
+            }
+        }
+    }
+
+    /// The local directory and file name for this recording under `output`.
+    fn local_path(&self, output: &Path) -> Result<(PathBuf, PathBuf)> {
+        let (name, folders) = self.path.split_last().context("missing recording path")?;
+        let directory = output.join(folders.iter().collect::<PathBuf>());
+        let local_name = match &self.timestamp {
+            Some(timestamp) => format!("{timestamp}_{name}"),
+            None => (*name).to_owned(),
+        };
+        let destination = directory.join(local_name);
+        Ok((directory, destination))
+    }
+
+    /// Download the recording into a temporary file in `directory`, synced to disk.
+    fn fetch(&self, agent: &Agent, base: &str, directory: &Path) -> Result<NamedTempFile> {
+        let url_path = self
+            .path
+            .iter()
+            .map(|part| utf8_percent_encode(part, PATH_SEGMENT).to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut temporary = NamedTempFile::with_prefix_in(".ceymour-sync-", directory)?;
+        let response = get(agent, &format!("{base}/{url_path}")).context("requesting recording")?;
+        let mut body = response.into_body().into_reader();
+        let bytes = io::copy(&mut body, temporary.as_file_mut()).context("reading recording")?;
+        if let Some(size) = self.size {
+            ensure!(bytes == size, "expected {size} bytes, got {bytes}");
+        }
+        temporary
+            .as_file()
+            .sync_all()
+            .context("flushing recording to disk")?;
+        Ok(temporary)
+    }
+
+    fn already_present(&self, destination: &Path) -> Result<bool> {
+        let metadata = match fs::symlink_metadata(destination) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(error).with_context(|| format!("checking {}", destination.display()));
+            }
+        };
+        ensure!(
+            metadata.is_file(),
+            "{} is not a regular file",
+            destination.display()
+        );
+        if let Some(size) = self.size {
+            ensure!(
+                metadata.len() == size,
+                "{} exists with {} bytes; camera lists {size} bytes",
+                destination.display(),
+                metadata.len()
+            );
+        }
+        Ok(true)
+    }
+}
+
+fn field<'a>(node: Node<'a, '_>, tag: &str) -> Option<&'a str> {
+    node.children()
+        .find(|child| child.has_tag_name(tag))?
+        .text()
+        .map(str::trim)
+}
+
+fn dcim_path<'a>(path: &'a str, name: &str) -> Option<Vec<&'a str>> {
+    let path = match path.split_once(':') {
+        Some((drive, rest)) if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() => {
+            rest
+        }
+        _ => path,
+    };
+    let segments: Vec<_> = path
+        .trim_start_matches(['/', '\\'])
+        .split(['/', '\\'])
+        .collect();
+    (segments.len() >= 2
+        && segments[0].eq_ignore_ascii_case("DCIM")
+        && segments.last()?.eq_ignore_ascii_case(name)
+        && segments.iter().all(|segment| valid_segment(segment)))
+    .then_some(segments)
+}
+
+fn valid_segment(segment: &str) -> bool {
+    !matches!(segment, "" | "." | "..")
+        && !segment.contains(['/', '\\', ':'])
+        && !segment.chars().any(char::is_control)
+}

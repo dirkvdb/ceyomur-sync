@@ -1,0 +1,19 @@
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# Generated agent skills
+/.agents/skills/rust-best-practices
+
+# direnv
+.direnv
+
+# pre-commit
+.pre-commit-config.yaml
+
+# Cargo
+/target/
+
+# Downloaded camera recordings
+/recordings/
