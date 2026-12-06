@@ -1,13 +1,17 @@
 mod bluetooth;
 mod camera;
 mod network;
+mod progress;
 
 use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+
+use crate::progress::Progress;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -41,7 +45,7 @@ struct Args {
     bluetooth: String,
 }
 
-fn run(args: Args) -> Result<()> {
+fn run(args: Args, progress: &Progress) -> Result<()> {
     std::fs::create_dir_all(&args.output)
         .with_context(|| format!("creating {}", args.output.display()))?;
     network::on_camera_wifi(
@@ -49,16 +53,49 @@ fn run(args: Args) -> Result<()> {
         &args.ssid,
         args.wifi_password.as_deref(),
         &args.bluetooth,
-        || camera::sync(args.address, &args.output),
+        || camera::sync(args.address, &args.output, progress),
     )
 }
 
-fn main() -> ExitCode {
-    match run(Args::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("ceymour-sync: {error:#}");
-            ExitCode::FAILURE
+struct ProgressLogger {
+    logger: env_logger::Logger,
+    progress: Arc<Progress>,
+}
+
+impl log::Log for ProgressLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        self.logger.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            self.progress.suspend(|| self.logger.log(record));
         }
     }
+
+    fn flush(&self) {
+        self.logger.flush();
+    }
+}
+
+fn main() -> Result<ExitCode, log::SetLoggerError> {
+    let progress = Arc::new(Progress::new());
+    let logger = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("ceymour_sync=info"),
+    )
+    .build();
+    let max_level = logger.filter();
+    log::set_boxed_logger(Box::new(ProgressLogger {
+        logger,
+        progress: Arc::clone(&progress),
+    }))?;
+    log::set_max_level(max_level);
+
+    Ok(match run(Args::parse(), &progress) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            log::error!("{error:#}");
+            ExitCode::FAILURE
+        }
+    })
 }

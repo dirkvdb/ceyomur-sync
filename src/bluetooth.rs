@@ -35,7 +35,7 @@ impl Drop for Link {
         let disconnect = proxy(&self.connection, &self.device, "org.bluez.Device1")
             .and_then(|device| Ok(device.call::<_, _, ()>("Disconnect", &())?));
         if let Err(error) = disconnect {
-            eprintln!("ceymour-sync: disconnecting camera Bluetooth link: {error:#}");
+            log::warn!("disconnecting camera Bluetooth link: {error:#}");
         }
     }
 }

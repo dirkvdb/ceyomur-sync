@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,13 +11,15 @@ use tempfile::NamedTempFile;
 use ureq::http::Response;
 use ureq::{Agent, Body};
 
+use crate::progress::Progress;
+
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
     .remove(b'.')
     .remove(b'~');
 
-pub fn sync(address: SocketAddrV4, output: &Path) -> Result<()> {
+pub fn sync(address: SocketAddrV4, output: &Path, progress: &Progress) -> Result<()> {
     let base = format!("http://{address}");
     let agent: Agent = Agent::config_builder()
         .proxy(None)
@@ -53,19 +55,21 @@ pub fn sync(address: SocketAddrV4, output: &Path) -> Result<()> {
     let (mut downloaded, mut skipped, mut failed) = (0, 0, 0);
     for entry in entries {
         let name = field(entry, "NAME").unwrap_or("<missing NAME>");
-        match Recording::from_entry(entry).and_then(|file| file.download(&agent, &base, output)) {
+        match Recording::from_entry(entry)
+            .and_then(|file| file.download(&agent, &base, output, progress))
+        {
             Ok(true) => {
                 downloaded += 1;
-                eprintln!("Downloaded {name:?}");
+                log::info!("Downloaded {name:?}");
             }
             Ok(false) => skipped += 1,
             Err(error) => {
                 failed += 1;
-                eprintln!("Recording {name:?}: {error:#}");
+                log::error!("Recording {name:?}: {error:#}");
             }
         }
     }
-    eprintln!("{downloaded} downloaded, {skipped} already present, {failed} failed");
+    log::info!("{downloaded} downloaded, {skipped} already present, {failed} failed");
     ensure!(failed == 0, "could not sync {failed} recording(s)");
     Ok(())
 }
@@ -109,14 +113,20 @@ impl<'a> Recording<'a> {
         })
     }
 
-    fn download(&self, agent: &Agent, base: &str, output: &Path) -> Result<bool> {
+    fn download(
+        &self,
+        agent: &Agent,
+        base: &str,
+        output: &Path,
+        progress: &Progress,
+    ) -> Result<bool> {
         let (directory, destination) = self.local_path(output)?;
         if self.already_present(&destination)? {
             return Ok(false);
         }
 
         fs::create_dir_all(&directory)?;
-        let temporary = self.fetch(agent, base, &directory)?;
+        let temporary = self.fetch(agent, base, &directory, progress)?;
         match temporary.persist_noclobber(&destination) {
             Ok(_) => Ok(true),
             Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
@@ -145,7 +155,13 @@ impl<'a> Recording<'a> {
     }
 
     /// Download the recording into a temporary file in `directory`, synced to disk.
-    fn fetch(&self, agent: &Agent, base: &str, directory: &Path) -> Result<NamedTempFile> {
+    fn fetch(
+        &self,
+        agent: &Agent,
+        base: &str,
+        directory: &Path,
+        progress: &Progress,
+    ) -> Result<NamedTempFile> {
         let url_path = self
             .path
             .iter()
@@ -153,9 +169,18 @@ impl<'a> Recording<'a> {
             .collect::<Vec<_>>()
             .join("/");
         let mut temporary = NamedTempFile::with_prefix_in(".ceymour-sync-", directory)?;
-        let response = get(agent, &format!("{base}/{url_path}")).context("requesting recording")?;
-        let mut body = response.into_body().into_reader();
-        let bytes = io::copy(&mut body, temporary.as_file_mut()).context("reading recording")?;
+        let body = get(agent, &format!("{base}/{url_path}"))
+            .context("requesting recording")?
+            .into_body();
+        let size = self.size.or_else(|| body.content_length());
+        let name = self
+            .path
+            .last()
+            .copied()
+            .context("missing recording path")?;
+        let bytes = progress
+            .copy(name, size, body.into_reader(), temporary.as_file_mut())
+            .context("reading recording")?;
         if let Some(size) = self.size {
             ensure!(bytes == size, "expected {size} bytes, got {bytes}");
         }

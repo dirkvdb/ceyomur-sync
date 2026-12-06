@@ -35,12 +35,13 @@ pub fn on_camera_wifi(
     }
 
     let previous = wifi.active_profile()?;
-    eprintln!("Waking camera at {bluetooth} over Bluetooth");
+    log::info!("Waking camera at {bluetooth} over Bluetooth");
     let link = retry(|| bluetooth::wake(bluetooth)).context("waking camera over Bluetooth")?;
 
     let result = (|| {
-        eprintln!("Waiting for camera Wi-Fi {ssid} on {interface}");
+        log::info!("Waiting for camera Wi-Fi {ssid} on {interface}");
         wifi.join(ssid, password).context("joining camera Wi-Fi")?;
+        log::info!("Connected to camera Wi-Fi {ssid:?} on {interface}");
         wifi.disable_autoconnect()?;
         sync()
     })();
@@ -53,7 +54,7 @@ pub fn on_camera_wifi(
         .context("restoring previous Wi-Fi state");
     match (result, restored) {
         (Err(sync_error), Err(restore_error)) => {
-            eprintln!("ceymour-sync: {restore_error:#}");
+            log::error!("{restore_error:#}");
             Err(sync_error)
         }
         (result, restored) => result.and(restored),
@@ -137,7 +138,13 @@ impl Wifi {
                 None => self.nm.disconnect(Some(&self.interface)).await,
             }
         });
-        Ok(restore?)
+        restore?;
+        let interface = &self.interface;
+        match previous {
+            Some(uuid) => log::info!("Restored previous Wi-Fi profile {uuid} on {interface}"),
+            None => log::info!("Disconnected Wi-Fi on {interface}"),
+        }
+        Ok(())
     }
 
     /// The hotspot took about 20 s to appear in testing; join it as soon as it does.
@@ -194,7 +201,7 @@ fn retry<T>(mut action: impl FnMut() -> Result<T>) -> Result<T> {
     for _ in 0..2 {
         match action() {
             Ok(value) => return Ok(value),
-            Err(error) => eprintln!("{error:#}; retrying"),
+            Err(error) => log::warn!("{error:#}; retrying"),
         }
         thread::sleep(Duration::from_secs(3));
     }
