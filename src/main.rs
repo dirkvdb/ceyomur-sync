@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Command, CommandFactory, FromArgMatches, Parser};
 
 use crate::progress::Progress;
 
@@ -45,7 +45,24 @@ struct Args {
     bluetooth: String,
 }
 
-fn run(args: Args, progress: &Progress) -> Result<()> {
+fn cli() -> Command {
+    Args::command().subcommand_negates_reqs(true).subcommand(
+        Command::new("setup").about("Detect a nearby camera and report its Wi-Fi details"),
+    )
+}
+
+fn setup() -> Result<()> {
+    log::info!("Looking for a camera over Bluetooth");
+    let (mac, _link) = bluetooth::detect_and_wake()?;
+    println!("Bluetooth MAC: {mac}");
+    log::info!("Scanning for camera Wi-Fi");
+    let ssid = network::detect_camera_ssid()?;
+    println!("Camera Wi-Fi SSID: {ssid:?}");
+    println!("Camera Wi-Fi password is usually 12345678");
+    Ok(())
+}
+
+fn sync(args: Args, progress: &Progress) -> Result<()> {
     std::fs::create_dir_all(&args.output)
         .with_context(|| format!("creating {}", args.output.display()))?;
     network::on_camera_wifi(
@@ -81,7 +98,7 @@ impl log::Log for ProgressLogger {
 fn main() -> Result<ExitCode, log::SetLoggerError> {
     let progress = Arc::new(Progress::new());
     let logger = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("ceymour_sync=info"),
+        env_logger::Env::default().default_filter_or("ceyomur_sync=info"),
     )
     .build();
     let max_level = logger.filter();
@@ -91,11 +108,49 @@ fn main() -> Result<ExitCode, log::SetLoggerError> {
     }))?;
     log::set_max_level(max_level);
 
-    Ok(match run(Args::parse(), &progress) {
+    let matches = cli().get_matches();
+    let result = if matches.subcommand_name() == Some("setup") {
+        setup()
+    } else {
+        let args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+        sync(args, &progress)
+    };
+    Ok(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             log::error!("{error:#}");
             ExitCode::FAILURE
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_parses_without_sync_arguments() {
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "setup"])
+            .unwrap();
+        assert_eq!(matches.subcommand_name(), Some("setup"));
+    }
+
+    #[test]
+    fn sync_still_parses_without_a_subcommand() {
+        let matches = cli()
+            .try_get_matches_from([
+                "ceyomur-sync",
+                "photos",
+                "--ssid",
+                "CEYOMUR-test",
+                "--interface",
+                "wlan0",
+                "--bluetooth",
+                "d23500112233",
+            ])
+            .unwrap();
+        let args = Args::from_arg_matches(&matches).unwrap();
+        assert_eq!(args.bluetooth, "D2:35:00:11:22:33");
+    }
 }

@@ -42,11 +42,37 @@ impl Drop for Link {
 
 /// Ask the camera at `mac` to start its Wi-Fi hotspot.
 pub fn wake(mac: &str) -> Result<Link> {
-    let connection = connection::Builder::system()?
+    let connection = connect_to_bluez()?;
+    let (device, _) = find_camera(&connection, |address| address.eq_ignore_ascii_case(mac))?
+        .with_context(|| format!("camera {mac} is not advertising over Bluetooth"))?;
+    wake_device(connection, device)
+}
+
+/// Find a nearby CY95 and ask it to start its Wi-Fi hotspot.
+pub fn detect_and_wake() -> Result<(String, Link)> {
+    let connection = connect_to_bluez()?;
+    let (device, mac) = find_camera(&connection, has_camera_prefix)?
+        .context("no camera with a D2:35 Bluetooth MAC prefix found")?;
+    log::info!("Waking camera at {mac} over Bluetooth");
+    let link = wake_device(connection, device)
+        .with_context(|| format!("waking camera {mac} over Bluetooth"))?;
+    Ok((mac, link))
+}
+
+fn has_camera_prefix(address: &str) -> bool {
+    address
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("D2:35:"))
+}
+
+fn connect_to_bluez() -> Result<Connection> {
+    connection::Builder::system()?
         .method_timeout(Duration::from_secs(40))
         .build()
-        .context("connecting to the system D-Bus")?;
-    let device = find_camera(&connection, mac)?;
+        .context("connecting to the system D-Bus")
+}
+
+fn wake_device(connection: Connection, device: OwnedObjectPath) -> Result<Link> {
     let link = Link { connection, device };
 
     link.connect()?;
@@ -113,16 +139,19 @@ impl Link {
     }
 }
 
-/// The camera's BlueZ device, after an LE scan that sees it advertising.
-fn find_camera(connection: &Connection, mac: &str) -> Result<OwnedObjectPath> {
+/// Find a matching BlueZ device that is connected or seen during an LE scan.
+fn find_camera(
+    connection: &Connection,
+    matches: impl Fn(&str) -> bool,
+) -> Result<Option<(OwnedObjectPath, String)>> {
     let objects = managed_objects(connection)?;
-    if let Some((path, properties)) = device(&objects, mac)
-        && properties
+    if let Some(connected) = device(&objects, &matches, |properties| {
+        properties
             .get("Connected")
             .and_then(|v| v.downcast_ref::<bool>().ok())
             == Some(true)
-    {
-        return Ok(path);
+    }) {
+        return Ok(Some(connected));
     }
 
     let mut adapters: Vec<_> = objects
@@ -146,32 +175,27 @@ fn find_camera(connection: &Connection, mac: &str) -> Result<OwnedObjectPath> {
     // BlueZ only reports RSSI for devices heard during this scan.
     let mut found = None;
     let scan = wait_until(Duration::from_secs(20), || {
-        found = device(&managed_objects(connection)?, mac)
-            .filter(|(_, properties)| properties.contains_key("RSSI"))
-            .map(|(path, _)| path);
+        found = device(&managed_objects(connection)?, &matches, |properties| {
+            properties.contains_key("RSSI")
+        });
         Ok(found.is_some())
     });
     // Stop scanning before connecting; an active scan can abort LE connections.
     let stopped = adapter.call::<_, _, ()>("StopDiscovery", &());
     scan?;
     stopped.context("stopping the Bluetooth LE scan")?;
-    found.with_context(|| format!("camera {mac} is not advertising over Bluetooth"))
+    Ok(found)
 }
 
 fn device(
     objects: &ManagedObjects,
-    mac: &str,
-) -> Option<(OwnedObjectPath, HashMap<String, OwnedValue>)> {
+    matches: &impl Fn(&str) -> bool,
+    available: impl Fn(&HashMap<String, OwnedValue>) -> bool,
+) -> Option<(OwnedObjectPath, String)> {
     objects.iter().find_map(|(path, interfaces)| {
         let properties = interface(interfaces, "org.bluez.Device1")?;
         let address = properties.get("Address")?.downcast_ref::<&str>().ok()?;
-        address.eq_ignore_ascii_case(mac).then(|| {
-            let properties = properties
-                .iter()
-                .filter_map(|(name, value)| Some((name.clone(), value.try_clone().ok()?)))
-                .collect();
-            (path.clone(), properties)
-        })
+        (matches(address) && available(properties)).then(|| (path.clone(), address.to_owned()))
     })
 }
 
@@ -236,5 +260,20 @@ fn wait_until(timeout: Duration, mut ready: impl FnMut() -> Result<bool>) -> Res
             return Ok(false);
         }
         thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_camera_prefix;
+
+    #[test]
+    fn camera_prefix_matches_without_regard_to_case() {
+        assert!(has_camera_prefix("d2:35:00:11:22:33"));
+    }
+
+    #[test]
+    fn camera_prefix_rejects_other_devices() {
+        assert!(!has_camera_prefix("D2:36:00:11:22:33"));
     }
 }

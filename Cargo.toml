@@ -1,5 +1,5 @@
 [package]
-name = "ceymour-sync"
+name = "ceyomur-sync"
 version = "0.1.0"
 edition = "2024"
 description = "Download recordings from a Ceyomur CY95 trail camera"

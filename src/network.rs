@@ -61,6 +61,45 @@ pub fn on_camera_wifi(
     }
 }
 
+const CAMERA_SSID_PREFIX: &str = "CEYOMUR";
+
+/// Scan for the camera's hotspot without joining it.
+pub fn detect_camera_ssid() -> Result<String> {
+    let (runtime, nm) = wifi_client()?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        // RequestScan is asynchronous and may be refused if a scan is already running.
+        if let Err(error) = runtime.block_on(nm.scan_networks(None)) {
+            log::debug!("requesting Wi-Fi scan: {error}");
+        }
+        thread::sleep(Duration::from_secs(3));
+        let networks = runtime
+            .block_on(nm.list_networks(None))
+            .context("listing Wi-Fi networks")?;
+        if let Some(network) = networks.into_iter().find(|n| is_camera_ssid(&n.ssid)) {
+            return Ok(network.ssid);
+        }
+        if Instant::now() >= deadline {
+            bail!("no Wi-Fi SSID starting with {CAMERA_SSID_PREFIX} found within 60 s");
+        }
+    }
+}
+
+fn is_camera_ssid(ssid: &str) -> bool {
+    ssid.get(..CAMERA_SSID_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CAMERA_SSID_PREFIX))
+}
+
+fn wifi_client() -> Result<(Runtime, NetworkManager)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .context("starting the NetworkManager client")?;
+    let nm = runtime
+        .block_on(NetworkManager::new())
+        .context("connecting to NetworkManager")?;
+    Ok((runtime, nm))
+}
+
 /// NetworkManager, driven over D-Bus through `nmrs` on a private runtime so the
 /// rest of the CLI can stay synchronous.
 struct Wifi {
@@ -71,12 +110,7 @@ struct Wifi {
 
 impl Wifi {
     fn new(interface: &str) -> Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .context("starting the NetworkManager client")?;
-        let nm = runtime
-            .block_on(NetworkManager::new())
-            .context("connecting to NetworkManager")?;
+        let (runtime, nm) = wifi_client()?;
         runtime
             .block_on(nm.wifi_device_by_interface(interface))
             .with_context(|| format!("finding Wi-Fi interface {interface}"))?;
@@ -206,4 +240,26 @@ fn retry<T>(mut action: impl FnMut() -> Result<T>) -> Result<T> {
         thread::sleep(Duration::from_secs(3));
     }
     action()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_camera_ssid;
+
+    #[test]
+    fn camera_ssid_prefix_matches_regardless_of_case() {
+        for ssid in ["ceyomur", "CEYOMUR-a05e6ce6c32c", "cEyOmUr-123"] {
+            assert!(is_camera_ssid(ssid), "did not match {ssid:?}");
+        }
+    }
+
+    #[test]
+    fn camera_ssid_prefix_must_be_at_the_start() {
+        assert!(!is_camera_ssid("other-CEYOMUR"));
+    }
+
+    #[test]
+    fn camera_ssid_prefix_rejects_the_old_misspelling() {
+        assert!(!is_camera_ssid("CEYMOUR-123"));
+    }
 }

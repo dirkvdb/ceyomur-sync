@@ -168,7 +168,7 @@ impl<'a> Recording<'a> {
             .map(|part| utf8_percent_encode(part, PATH_SEGMENT).to_string())
             .collect::<Vec<_>>()
             .join("/");
-        let mut temporary = NamedTempFile::with_prefix_in(".ceymour-sync-", directory)?;
+        let mut temporary = NamedTempFile::with_prefix_in(".ceyomur-sync-", directory)?;
         let body = get(agent, &format!("{base}/{url_path}"))
             .context("requesting recording")?
             .into_body();
