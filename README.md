@@ -2,21 +2,28 @@
 
 Downloads photos and videos from a Ceyomur CY95 trail camera to `./recordings` on Linux. Requires NetworkManager and BlueZ.
 
-```sh
-devenv shell
-secretspec check  # first run only
-just sync
-```
+## Getting started
 
-If your Secretspec provider stores secrets by project name, run `secretspec check`
-again after upgrading to `ceyomur-sync` to configure the renamed project.
+1. Near the camera, enter the development shell and run setup before configuring secrets:
 
-To discover the camera before configuring sync, run this near the camera:
+   ```sh
+   devenv shell
+   just setup
+   ```
 
-```sh
-just setup
-```
+   Setup wakes the camera's hotspot over Bluetooth and prints its Bluetooth MAC
+   address and Wi-Fi network name (SSID) without joining the network.
 
-`setup` looks for a Bluetooth MAC starting with `D2:35`, wakes the camera's hotspot,
-and scans for an SSID starting with `CEYOMUR` (case-insensitive). It prints the MAC
-and SSID without joining the network. The camera's Wi-Fi password is usually `12345678`.
+2. Run `secretspec check` and fill in the missing values when prompted:
+
+   - `WILDCAM_BLUETOOTH_MAC`: the Bluetooth MAC address printed by setup.
+   - `WILDCAM_WIFI_SSID`: the Wi-Fi network name printed by setup, without the surrounding quotes.
+   - `WILDCAM_WIFI_PASSWORD`: the camera's Wi-Fi password (usually `12345678`).
+
+   `secretspec.toml` declares the required fields; store the values in the
+   configured keyring, not in the file. To update an existing value, run
+   `secretspec set WILDCAM_WIFI_PASSWORD` (or use the name of the field you want
+   to change) and enter the new value at the prompt. If you upgraded from the
+   old project name, rerun `secretspec check` to fill in any missing entries.
+
+3. Run `just sync` to download recordings.
