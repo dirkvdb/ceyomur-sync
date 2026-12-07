@@ -197,6 +197,7 @@ impl Setting {
             (9005, "IR LED"),
             (9006, "Monitoring Period"),
             (9008, "Record Time (valid in 'ON' mode)"),
+            (9012, "Timelapse"),
             (9013, "Timer 1 Start"),
             (9014, "Timer 1 Stop"),
             (9015, "Timer 2 Start"),
@@ -219,6 +220,7 @@ impl Setting {
             (9003, true) => &[("0", "High"), ("1", "Medium"), ("2", "Low")],
             (9005, true) => &[("0", "Auto"), ("1", "Med"), ("2", "Low"), ("3", "Off")],
             (9006, true) => &[("0", "Off"), ("1", "On")],
+            (9012, true) => &[("0", "Off"), ("1", "On")],
             _ => &[],
         };
         self.options
@@ -439,6 +441,19 @@ mod tests {
         let table = report.table().to_string();
         assert!(table.lines().any(|line| {
             line.contains("9006 Monitoring Period")
+                && line.contains("Off (0)")
+                && line.contains("0: Off, 1: On")
+        }));
+    }
+
+    #[test]
+    fn table_shows_timelapse_zero_as_off() {
+        let mut report = Report::default();
+        let xml = "<Function><Cmd>9012</Cmd><Status>0</Status></Function>";
+        read_section(xml, &mut report, Report::read_settings).unwrap();
+        let table = report.table().to_string();
+        assert!(table.lines().any(|line| {
+            line.contains("9012 Timelapse")
                 && line.contains("Off (0)")
                 && line.contains("0: Off, 1: On")
         }));
