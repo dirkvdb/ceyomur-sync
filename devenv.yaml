@@ -6,8 +6,8 @@ inputs:
     url: github:stolinski/s-stack/main
     flake: false
 
-# Secrets are declared in secretspec.toml and loaded at runtime with
-# `secretspec run`, so they never enter the shell environment.
+# Secrets are declared in secretspec.toml and loaded by the CLI at runtime,
+# so they never enter the shell environment.
 secretspec:
   enable: true
   provider: keyring

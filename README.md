@@ -27,3 +27,34 @@ Downloads photos and videos from a Ceyomur CY95 trail camera to `./recordings` o
    old project name, rerun `secretspec check` to fill in any missing entries.
 
 3. Run `just sync` to download recordings.
+
+## Camera information
+
+Run `just info` after configuring Secretspec. The `info` subcommand uses the
+same camera connection as sync and prints firmware, supported command IDs, and
+current settings with their available options. When the menu does not provide a
+name, `info` shows the numeric ID with a known label if available.
+
+When the camera advertises them, `info` also queries the file count (3015),
+connectivity (3016), remaining storage (3017), battery (3019), hardware
+capabilities (3022), SD card status (3024), and video modes (3030). The storage
+row shows free space in GiB. The battery row shows the remaining AA battery
+percentage as `100 - Value` to match the app. Other status values are shown as
+reported by the firmware. A failed diagnostic is marked `Unavailable` without
+hiding the rest of the report. `info` does not fetch Wi-Fi credentials, change
+settings, or download recordings.
+
+## Change the camera name
+
+With Secretspec configured, run from the project directory:
+
+```sh
+cargo run --release -- config name "New Name"
+```
+
+The CLI reads camera credentials from the configured keyring without a
+`secretspec run` wrapper. The Wi-Fi interface defaults to `wld0`; set
+`WILDCAM_WIFI_INTERFACE` or pass `--interface wlan0` if yours differs.
+
+`name` is the only supported configuration change. The command checks that the
+camera reports the requested name before asking it to save the settings.

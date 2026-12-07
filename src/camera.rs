@@ -13,22 +13,31 @@ use ureq::{Agent, Body};
 
 use crate::progress::Progress;
 
+mod config;
+mod info;
+pub use config::set_name;
+pub use info::dump as info;
+
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
     .remove(b'.')
     .remove(b'~');
 
-pub fn sync(address: SocketAddrV4, output: &Path, progress: &Progress) -> Result<()> {
-    let base = format!("http://{address}");
-    let agent: Agent = Agent::config_builder()
+fn camera_agent(body_timeout: Duration) -> Agent {
+    Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
-        .timeout_recv_body(Some(Duration::from_secs(300)))
+        .timeout_recv_body(Some(body_timeout))
         .build()
-        .into();
+        .into()
+}
+
+pub fn sync(address: SocketAddrV4, output: &Path, progress: &Progress) -> Result<()> {
+    let base = format!("http://{address}");
+    let agent = camera_agent(Duration::from_secs(300));
 
     let xml = get(&agent, &format!("{base}/?custom=1&cmd=3015"))
         .context("requesting the camera file list")?
@@ -72,6 +81,15 @@ pub fn sync(address: SocketAddrV4, output: &Path, progress: &Progress) -> Result
     log::info!("{downloaded} downloaded, {skipped} already present, {failed} failed");
     ensure!(failed == 0, "could not sync {failed} recording(s)");
     Ok(())
+}
+
+fn read_command(agent: &Agent, address: SocketAddrV4, query: &str) -> Result<String> {
+    get(agent, &format!("http://{address}/?custom=1&cmd={query}"))?
+        .into_body()
+        .with_config()
+        .limit(1024 * 1024)
+        .read_to_string()
+        .context("reading XML response")
 }
 
 fn get(agent: &Agent, url: &str) -> Result<Response<Body>> {
