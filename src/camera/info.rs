@@ -191,18 +191,23 @@ impl Setting {
         const FALLBACK_NAMES: &[(u16, &str)] = &[
             (2003, "Loop recording"),
             (2007, "Record audio"),
+            (2008, "Date Stamp"),
+            (3008, "Language"),
             (9001, "Mode"),
             (9002, "PIR interval"),
             (9003, "Pir sensitivity"),
             (9004, "Timelapse interval"),
             (9005, "IR LED"),
             (9006, "Monitoring Period"),
+            (9007, "Sampling (valid in 'ON' mode)"),
             (9008, "Record Time (valid in 'ON' mode)"),
+            (9009, "Date Format"),
             (9012, "Timelapse"),
             (9013, "Timer 1 Start"),
             (9014, "Timer 1 Stop"),
             (9015, "Timer 2 Start"),
             (9016, "Timer 2 Stop"),
+            (9017, "Wifi-Off"),
         ];
         let name = self.name.as_deref().or_else(|| {
             FALLBACK_NAMES
@@ -216,13 +221,68 @@ impl Setting {
     }
 
     fn options(&self, id: u16) -> impl Iterator<Item = (&str, &str)> {
-        let fallback: &[(&str, &str)] = match (id, self.options.is_empty()) {
-            (9001, true) => &[("0", "Photo"), ("1", "Video"), ("2", "Photo+Video")],
-            (9003, true) => &[("0", "High"), ("1", "Medium"), ("2", "Low")],
-            (9005, true) => &[("0", "Auto"), ("1", "Med"), ("2", "Low"), ("3", "Off")],
-            (9006, true) => &[("0", "Off"), ("1", "On")],
-            (9012, true) => &[("0", "Off"), ("1", "On")],
-            _ => &[],
+        type Options = &'static [(&'static str, &'static str)];
+        const FALLBACK_OPTIONS: &[(u16, Options)] = &[
+            (2008, &[("0", "On"), ("1", "Off")]),
+            (
+                3008,
+                &[
+                    ("0", "English"),
+                    ("1", "Français"),
+                    ("2", "Deutsch"),
+                    ("3", "Polski"),
+                    ("4", "Dansk"),
+                    ("5", "Magyar"),
+                    ("6", "Slovenščina"),
+                    ("7", "Nederlands"),
+                    ("8", "Español"),
+                    ("9", "Português"),
+                    ("10", "Italiano"),
+                    ("11", "Česky"),
+                    ("12", "Slovak"),
+                    ("13", "简体中文"),
+                    ("14", "日本語"),
+                ],
+            ),
+            (
+                9001,
+                &[("0", "Photo"), ("1", "Video"), ("2", "Photo+Video")],
+            ),
+            (9003, &[("0", "High"), ("1", "Medium"), ("2", "Low")]),
+            (
+                9005,
+                &[("0", "Auto"), ("1", "Med"), ("2", "Low"), ("3", "Off")],
+            ),
+            (9006, &[("0", "Off"), ("1", "On")]),
+            (
+                9007,
+                &[
+                    ("0", "1 Photo"),
+                    ("1", "2 Photos"),
+                    ("2", "3 Photos"),
+                    ("3", "4 Photos"),
+                    ("4", "5 Photos"),
+                    ("5", "6 Photos"),
+                    ("6", "7 Photos"),
+                    ("7", "8 Photos"),
+                    ("8", "9 Photos"),
+                    ("9", "10 Photos"),
+                ],
+            ),
+            (9009, &[("0", "12H"), ("1", "24H")]),
+            (9012, &[("0", "Off"), ("1", "On")]),
+            (
+                9017,
+                &[("0", "1 minute"), ("1", "2 minutes"), ("2", "3 minutes")],
+            ),
+        ];
+        let fallback = if self.options.is_empty() {
+            FALLBACK_OPTIONS
+                .iter()
+                .find_map(|&(key, options)| (key == id).then_some(options))
+                .unwrap_or_default()
+        } else {
+            &[]
         };
         self.options
             .iter()
@@ -234,7 +294,7 @@ impl Setting {
         let Some(value) = &self.value else {
             return "—".to_owned();
         };
-        if id == 9002
+        if matches!(id, 9002 | 9008)
             && let Ok(seconds) = value.parse::<u32>()
         {
             return format!("{:02}:{:02}", seconds / 60, seconds % 60);
@@ -307,8 +367,9 @@ fn battery_level(root: Node<'_, '_>) -> Result<String> {
         .parse::<u8>()
         .context("invalid battery value")?;
     ensure!(value <= 100, "battery value out of range: {value}");
-    // The official app shows 55% remaining when the camera reports 45.
-    Ok(format!("AA Battery {}%", 100 - value))
+    // The app shows 0% for raw 0 and 55% for raw 45.
+    let percentage = if value == 0 { 0 } else { 100 - value };
+    Ok(format!("AA Battery {percentage}%"))
 }
 
 fn file_count(root: Node<'_, '_>) -> Result<String> {
@@ -409,6 +470,12 @@ mod tests {
     fn battery_reading_does_not_treat_status_alone_as_a_charge_level() {
         let xml = "<Function><Cmd>3019</Cmd><Status>0</Status></Function>";
         assert!(diagnostic_value(xml, "3019").is_err());
+    }
+
+    #[test]
+    fn battery_reading_shows_zero_percent_for_zero_value() {
+        let xml = "<Function><Cmd>3019</Cmd><Value>0</Value></Function>";
+        assert_eq!(diagnostic_value(xml, "3019").unwrap(), "AA Battery 0%");
     }
 
     #[test]
@@ -563,13 +630,92 @@ mod tests {
     }
 
     #[test]
-    fn table_labels_record_time_when_menu_has_no_name() {
+    fn table_shows_sampling_without_a_menu_entry() {
         let mut report = Report::default();
-        let xml = "<Function><Cmd>9008</Cmd><Status>11</Status></Function>";
+        let xml = "<Function><Cmd>9007</Cmd><Status>8</Status></Function>";
         read_section(xml, &mut report, Report::read_settings).unwrap();
         let table = report.table().to_string();
         assert!(table.lines().any(|line| {
-            line.contains("9008 Record Time (valid in 'ON' mode)") && line.contains("│ 11 ")
+            line.contains("9007 Sampling (valid in 'ON' mode)") && line.contains("9 Photos (8)")
+        }));
+        assert!(table.contains("0: 1 Photo, 1: 2 Photos"));
+        assert!(table.contains("9: 10 Photos"));
+    }
+
+    #[test]
+    fn table_shows_language_without_a_menu_entry() {
+        let mut report = Report::default();
+        let xml = "<Function><Cmd>3008</Cmd><Status>7</Status></Function>";
+        read_section(xml, &mut report, Report::read_settings).unwrap();
+        let table = report.table().to_string();
+        assert!(
+            table
+                .lines()
+                .any(|line| { line.contains("3008 Language") && line.contains("Nederlands (7)") })
+        );
+        assert_eq!(
+            report.settings[&3008].display_options(3008),
+            "0: English, 1: Français, 2: Deutsch, 3: Polski, 4: Dansk, 5: Magyar, \
+             6: Slovenščina, 7: Nederlands, 8: Español, 9: Português, 10: Italiano, \
+             11: Česky, 12: Slovak, 13: 简体中文, 14: 日本語"
+        );
+    }
+
+    #[test]
+    fn table_shows_wifi_off_without_a_menu_entry() {
+        let mut report = Report::default();
+        let xml = "<Function><Cmd>9017</Cmd><Status>2</Status></Function>";
+        read_section(xml, &mut report, Report::read_settings).unwrap();
+        let table = report.table().to_string();
+        assert!(
+            table
+                .lines()
+                .any(|line| { line.contains("9017 Wifi-Off") && line.contains("3 minutes (2)") })
+        );
+        assert_eq!(
+            report.settings[&9017].display_options(9017),
+            "0: 1 minute, 1: 2 minutes, 2: 3 minutes"
+        );
+    }
+
+    #[test]
+    fn table_shows_date_stamp_without_a_menu_entry() {
+        for (value, label) in [("0", "On (0)"), ("1", "Off (1)")] {
+            let mut report = Report::default();
+            let xml = format!("<Function><Cmd>2008</Cmd><Status>{value}</Status></Function>");
+            read_section(&xml, &mut report, Report::read_settings).unwrap();
+            let table = report.table().to_string();
+            assert!(table.lines().any(|line| {
+                line.contains("2008 Date Stamp")
+                    && line.contains(label)
+                    && line.contains("0: On, 1: Off")
+            }));
+        }
+    }
+
+    #[test]
+    fn table_shows_date_format_without_a_menu_entry() {
+        for (value, label) in [("0", "12H (0)"), ("1", "24H (1)")] {
+            let mut report = Report::default();
+            let xml = format!("<Function><Cmd>9009</Cmd><Status>{value}</Status></Function>");
+            read_section(&xml, &mut report, Report::read_settings).unwrap();
+            let table = report.table().to_string();
+            assert!(table.lines().any(|line| {
+                line.contains("9009 Date Format")
+                    && line.contains(label)
+                    && line.contains("0: 12H, 1: 24H")
+            }));
+        }
+    }
+
+    #[test]
+    fn table_shows_record_time_as_minutes_and_seconds() {
+        let mut report = Report::default();
+        let xml = "<Function><Cmd>9008</Cmd><Status>10</Status></Function>";
+        read_section(xml, &mut report, Report::read_settings).unwrap();
+        let table = report.table().to_string();
+        assert!(table.lines().any(|line| {
+            line.contains("9008 Record Time (valid in 'ON' mode)") && line.contains("│ 00:10 ")
         }));
     }
 

@@ -39,11 +39,11 @@ name, `info` shows the numeric ID with a known label if available.
 When the camera advertises them, `info` also queries the file count (3015),
 connectivity (3016), remaining storage (3017), battery (3019), hardware
 capabilities (3022), SD card status (3024), and video modes (3030). The storage
-row shows free space in GiB. The battery row shows the remaining AA battery
-percentage as `100 - Value` to match the app. Other status values are shown as
-reported by the firmware. A failed diagnostic is marked `Unavailable` without
-hiding the rest of the report. `info` does not fetch Wi-Fi credentials, change
-settings, or download recordings.
+row shows free space in GiB. The battery row shows `0%` when the camera reports
+`Value=0`; otherwise, it shows `100 - Value` as the remaining AA battery
+percentage. Other status values are shown as reported by the firmware. A failed
+diagnostic is marked `Unavailable` without hiding the rest of the report. `info`
+does not fetch Wi-Fi credentials, change settings, or download recordings.
 
 ## Change the camera name
 
