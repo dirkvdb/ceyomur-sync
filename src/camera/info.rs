@@ -65,15 +65,20 @@ struct Report {
     diagnostics: Vec<(String, String)>,
 }
 
+pub(super) fn supported_commands(root: Node<'_, '_>) -> Result<Vec<String>> {
+    ensure!(
+        root.has_tag_name("Function"),
+        "expected a Function response"
+    );
+    ensure!(field(root, "Status").is_none(), "expected a command list");
+    let commands = texts(root, "Cmd");
+    ensure!(!commands.is_empty(), "empty command list");
+    Ok(commands)
+}
+
 impl Report {
     fn read_commands(&mut self, root: Node<'_, '_>) -> Result<()> {
-        ensure!(
-            root.has_tag_name("Function"),
-            "expected a Function response"
-        );
-        ensure!(field(root, "Status").is_none(), "expected a command list");
-        self.commands = texts(root, "Cmd");
-        ensure!(!self.commands.is_empty(), "empty command list");
+        self.commands = supported_commands(root)?;
         Ok(())
     }
 

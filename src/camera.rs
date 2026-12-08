@@ -13,8 +13,10 @@ use ureq::{Agent, Body};
 
 use crate::progress::Progress;
 
+mod action;
 mod config;
 mod info;
+pub use action::format_sd_card;
 pub use config::set_name;
 pub use info::dump as info;
 
@@ -90,6 +92,21 @@ fn read_command(agent: &Agent, address: SocketAddrV4, query: &str) -> Result<Str
         .limit(1024 * 1024)
         .read_to_string()
         .context("reading XML response")
+}
+
+fn check_status(xml: &str, command: &str) -> Result<()> {
+    let document = Document::parse(xml).context("parsing camera command response")?;
+    let root = document.root_element();
+    ensure!(
+        root.has_tag_name("Function") && field(root, "Cmd") == Some(command),
+        "unexpected response to command {command}"
+    );
+    let status = field(root, "Status").context("camera response is missing Status")?;
+    ensure!(
+        status == "0",
+        "camera command {command} returned status {status}"
+    );
+    Ok(())
 }
 
 fn get(agent: &Agent, url: &str) -> Result<Response<Body>> {

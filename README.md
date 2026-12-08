@@ -59,3 +59,19 @@ The CLI reads camera credentials from the configured keyring without a
 
 `name` is the only supported configuration change. The command checks that the
 camera reports the requested name before asking it to save the settings.
+
+## Format the camera's SD card
+
+**This erases all files on the camera's SD card.** Back up your recordings first.
+The command asks for confirmation before connecting to the camera. Enter `y` or
+`yes` to continue; pressing Enter alone cancels.
+
+```sh
+cargo run --release -- action format --interface wlan0
+```
+
+Pass `--yes` to skip the prompt. The command still checks that the camera
+advertises SD-card formatting before sending the request.
+
+If the connection drops before the camera replies, the format may still have
+started. Check the card on the camera before retrying.

@@ -3,6 +3,7 @@ mod camera;
 mod network;
 mod progress;
 
+use std::io::{self, BufRead, Write};
 use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -119,6 +120,16 @@ struct NameArgs {
     camera: CameraArgs,
 }
 
+#[derive(clap::Args)]
+struct FormatArgs {
+    /// Erase the SD card without prompting for confirmation.
+    #[arg(long)]
+    yes: bool,
+
+    #[command(flatten)]
+    camera: CameraArgs,
+}
+
 fn parse_camera_name(name: &str) -> Result<String, String> {
     if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
         return Err(
@@ -145,6 +156,14 @@ fn cli() -> Command {
                     Command::new("name").about("Change the camera's name"),
                 )),
         )
+        .subcommand(
+            Command::new("action")
+                .about("Run a camera action")
+                .subcommand_required(true)
+                .subcommand(FormatArgs::augment_args(
+                    Command::new("format").about("Format the camera's SD card (erases all files)"),
+                )),
+        )
 }
 
 fn setup() -> Result<()> {
@@ -165,6 +184,31 @@ fn sync(args: Args, progress: &Progress) -> Result<()> {
         .on_wifi(|address| camera::sync(address, &args.output, progress))
 }
 
+fn confirm_format(yes: bool, mut input: impl BufRead, mut output: impl Write) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+
+    write!(output, "Erase all files on the camera's SD card? [y/N] ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    input
+        .read_line(&mut answer)
+        .context("reading SD card format confirmation")?;
+    let answer = answer.trim();
+    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
+}
+
+fn format_card(args: FormatArgs) -> Result<()> {
+    if !confirm_format(args.yes, io::stdin().lock(), io::stderr().lock())? {
+        println!("SD card format cancelled.");
+        return Ok(());
+    }
+    args.camera.on_wifi(camera::format_sd_card)?;
+    println!("Camera reported success for the SD card format.");
+    Ok(())
+}
+
 fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
     match matches.subcommand() {
         Some(("setup", _)) => setup(),
@@ -181,6 +225,13 @@ fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
                 .on_wifi(|address| camera::set_name(address, &args.name))?;
             println!("Camera name: {}", args.name);
             Ok(())
+        }
+        Some(("action", matches)) => {
+            let format = matches
+                .subcommand_matches("format")
+                .context("expected action format")?;
+            let args = FormatArgs::from_arg_matches(format).unwrap_or_else(|error| error.exit());
+            format_card(args)
         }
         _ => {
             let args = Args::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
@@ -284,6 +335,59 @@ mod tests {
             .subcommand_matches("name")
             .unwrap();
         assert_eq!(NameArgs::from_arg_matches(name).unwrap().name, "New Name");
+    }
+
+    #[test]
+    fn action_format_accepts_yes_flag() {
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "action", "format", "--yes"])
+            .unwrap();
+        let format = matches
+            .subcommand_matches("action")
+            .unwrap()
+            .subcommand_matches("format")
+            .unwrap();
+        assert!(FormatArgs::from_arg_matches(format).unwrap().yes);
+    }
+
+    #[test]
+    fn action_format_accepts_connection_flags_without_confirmation() {
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "action", "format", "--interface", "wlan0"])
+            .unwrap();
+        let format = matches
+            .subcommand_matches("action")
+            .unwrap()
+            .subcommand_matches("format")
+            .unwrap();
+        let args = FormatArgs::from_arg_matches(format).unwrap();
+        assert_eq!(args.camera.interface, "wlan0");
+        assert!(!args.yes);
+    }
+
+    #[test]
+    fn format_confirmation_requires_an_affirmative_answer() {
+        for (answer, expected) in [
+            ("y\n", true),
+            (" YES \n", true),
+            ("n\n", false),
+            ("\n", false),
+            ("", false),
+        ] {
+            let mut prompt = Vec::new();
+            assert_eq!(
+                confirm_format(false, answer.as_bytes(), &mut prompt).unwrap(),
+                expected
+            );
+            assert!(prompt.ends_with(b"[y/N] "));
+        }
+    }
+
+    #[test]
+    fn format_confirmation_skips_the_prompt_with_yes() {
+        let mut prompt = Vec::new();
+        assert!(confirm_format(true, io::empty(), &mut prompt).unwrap());
+        assert!(prompt.is_empty());
     }
 
     #[test]

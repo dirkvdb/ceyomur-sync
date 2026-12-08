@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use roxmltree::Document;
 
-use super::{camera_agent, field, read_command};
+use super::{camera_agent, check_status, field, read_command};
 
 const NAME_COMMAND: &str = "9010";
 const MENU_QUERY: &str = "3031&str=all";
@@ -55,21 +55,6 @@ fn menu_name(xml: &str) -> Result<String> {
         .find(|option| option.has_tag_name("Option") && field(*option, "Index") == Some("0"))
         .map(|option| field(option, "Id").unwrap_or_default().to_owned())
         .context("camera did not report its current name")
-}
-
-fn check_status(xml: &str, command: &str) -> Result<()> {
-    let document = Document::parse(xml).context("parsing camera command response")?;
-    let root = document.root_element();
-    ensure!(
-        root.has_tag_name("Function") && field(root, "Cmd") == Some(command),
-        "unexpected response to command {command}"
-    );
-    let status = field(root, "Status").context("camera response is missing Status")?;
-    ensure!(
-        status == "0",
-        "camera command {command} returned status {status}"
-    );
-    Ok(())
 }
 
 #[cfg(test)]
