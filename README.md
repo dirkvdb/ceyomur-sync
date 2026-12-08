@@ -35,6 +35,7 @@ same camera connection as sync and prints firmware, supported command IDs, and
 current settings with their available options. When the menu does not provide a
 name, `info` shows the numeric ID with a known label if available.
 
+
 When the camera advertises them, `info` also queries the file count (3015),
 connectivity (3016), remaining storage (3017), battery (3019), hardware
 capabilities (3022), SD card status (3024), and video modes (3030). The storage

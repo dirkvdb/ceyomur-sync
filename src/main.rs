@@ -326,4 +326,12 @@ mod tests {
             CameraArgs::from_arg_matches(matches.subcommand_matches("info").unwrap()).unwrap();
         assert_eq!(args.address, SocketAddrV4::new([127, 0, 0, 1].into(), 8080));
     }
+
+    #[test]
+    fn info_rejects_removed_skip_bluetooth_flag() {
+        let error = cli()
+            .try_get_matches_from(["ceyomur-sync", "info", "--skip-bluetooth"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
 }

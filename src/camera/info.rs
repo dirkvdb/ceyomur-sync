@@ -192,6 +192,7 @@ impl Setting {
             (2003, "Loop recording"),
             (2007, "Record audio"),
             (9001, "Mode"),
+            (9002, "PIR interval"),
             (9003, "Pir sensitivity"),
             (9004, "Timelapse interval"),
             (9005, "IR LED"),
@@ -233,6 +234,11 @@ impl Setting {
         let Some(value) = &self.value else {
             return "—".to_owned();
         };
+        if id == 9002
+            && let Ok(seconds) = value.parse::<u32>()
+        {
+            return format!("{:02}:{:02}", seconds / 60, seconds % 60);
+        }
         if matches!(id, 9013..=9016)
             && let Ok(minutes) = value.parse::<u16>()
             && minutes < 24 * 60
@@ -591,7 +597,7 @@ mod tests {
         assert!(
             table
                 .lines()
-                .any(|line| line.contains("9002") && line.contains("30"))
+                .any(|line| line.contains("9002 PIR interval") && line.contains("│ 00:30 "))
         );
     }
 }

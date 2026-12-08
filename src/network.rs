@@ -26,7 +26,7 @@ pub fn on_camera_wifi(
     interface: &str,
     ssid: &str,
     password: Option<&str>,
-    bluetooth: &str,
+    mac: &str,
     sync: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let wifi = Wifi::new(interface)?;
@@ -35,8 +35,8 @@ pub fn on_camera_wifi(
     }
 
     let previous = wifi.active_profile()?;
-    log::info!("Waking camera at {bluetooth} over Bluetooth");
-    let link = retry(|| bluetooth::wake(bluetooth)).context("waking camera over Bluetooth")?;
+    log::info!("Waking camera at {mac} over Bluetooth");
+    let link = retry(|| bluetooth::wake(mac)).context("waking camera over Bluetooth")?;
 
     let result = (|| {
         log::info!("Waiting for camera Wi-Fi {ssid} on {interface}");
