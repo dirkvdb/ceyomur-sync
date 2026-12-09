@@ -8,6 +8,27 @@ Downloads photos and videos from a Ceyomur CY95 trail camera. Linux only; requir
 cargo install --path .
 ```
 
+### Nix
+
+The flake provides `packages.<system>.default` and `overlays.default`. The package installs shell completions and puts `mpv` on the `PATH` for `liveview`. In a NixOS configuration:
+
+```nix
+{
+  inputs.ceyomur-sync.url = "github:dirkvdb/ceyomur-sync";
+
+  outputs = { nixpkgs, ceyomur-sync, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      modules = [
+        { nixpkgs.overlays = [ ceyomur-sync.overlays.default ]; }
+        ({ pkgs, ... }: { environment.systemPackages = [ pkgs.ceyomur-sync ]; })
+      ];
+    };
+  };
+}
+```
+
+Or try it without installing: `nix run github:dirkvdb/ceyomur-sync -- --help`.
+
 ## Usage
 
 Run setup once near the camera. It finds the camera over Bluetooth, prints its Wi-Fi details, and saves its Bluetooth MAC to `~/.config/ceyomur-sync/config.toml`:
