@@ -38,3 +38,13 @@ ceyomur-sync action format            # erase the SD card (asks first; --yes ski
 | `[OUTPUT]` (sync only) | `WILDCAM_OUTPUT` | `./recordings` |
 
 Each command wakes the camera's hotspot over Bluetooth and turns it off again when done.
+
+## Shell completions
+
+`ceyomur-sync completions <SHELL>` prints a completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`:
+
+```sh
+ceyomur-sync completions bash > ~/.local/share/bash-completion/completions/ceyomur-sync
+ceyomur-sync completions zsh > ~/.zfunc/_ceyomur-sync   # ~/.zfunc must be in $fpath
+ceyomur-sync completions fish > ~/.config/fish/completions/ceyomur-sync.fish
+```

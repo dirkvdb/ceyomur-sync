@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{ArgMatches, Args as _, Command, CommandFactory, FromArgMatches, Parser};
+use clap_complete::Shell;
 
 use crate::config::Config;
 use crate::progress::Progress;
@@ -97,6 +98,12 @@ struct FormatArgs {
     camera: CameraArgs,
 }
 
+#[derive(clap::Args)]
+struct CompletionsArgs {
+    /// Shell to generate the completion script for.
+    shell: Shell,
+}
+
 fn parse_camera_name(name: &str) -> Result<String, String> {
     if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
         return Err(
@@ -138,6 +145,13 @@ fn cli() -> Command {
                     Command::new("format").about("Format the camera's SD card (erases all files)"),
                 )),
         )
+        .subcommand(CompletionsArgs::augment_args(
+            Command::new("completions").about("Print a shell completion script to stdout"),
+        ))
+}
+
+fn print_completions(args: &CompletionsArgs, output: &mut impl Write) {
+    clap_complete::generate(args.shell, &mut cli(), env!("CARGO_BIN_NAME"), output);
 }
 
 fn setup(args: &WakeArgs) -> Result<()> {
@@ -195,6 +209,13 @@ fn format_card(args: FormatArgs) -> Result<()> {
     Ok(())
 }
 
+fn rename(args: NameArgs) -> Result<()> {
+    args.camera
+        .on_wifi(|address| camera::set_name(address, &args.name))?;
+    println!("Camera name: {}", args.name);
+    Ok(())
+}
+
 fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
     match matches.subcommand() {
         Some(("setup", matches)) => {
@@ -209,10 +230,7 @@ fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
                 .subcommand_matches("name")
                 .context("expected config name")?;
             let args = NameArgs::from_arg_matches(name).unwrap_or_else(|error| error.exit());
-            args.camera
-                .on_wifi(|address| camera::set_name(address, &args.name))?;
-            println!("Camera name: {}", args.name);
-            Ok(())
+            rename(args)
         }
         Some(("action", matches)) => {
             let format = matches
@@ -220,6 +238,12 @@ fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
                 .context("expected action format")?;
             let args = FormatArgs::from_arg_matches(format).unwrap_or_else(|error| error.exit());
             format_card(args)
+        }
+        Some(("completions", matches)) => {
+            let args =
+                CompletionsArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
+            print_completions(&args, &mut io::stdout());
+            Ok(())
         }
         _ => {
             let args = Args::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
@@ -466,6 +490,30 @@ mod tests {
         let args =
             CameraArgs::from_arg_matches(matches.subcommand_matches("liveview").unwrap()).unwrap();
         assert_eq!(args.interface, "wlan0");
+    }
+
+    #[test]
+    fn completions_cover_the_subcommands() {
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "completions", "bash"])
+            .unwrap();
+        let args =
+            CompletionsArgs::from_arg_matches(matches.subcommand_matches("completions").unwrap())
+                .unwrap();
+        let mut script = Vec::new();
+        print_completions(&args, &mut script);
+        let script = String::from_utf8(script).unwrap();
+        for word in ["ceyomur-sync", "setup", "liveview", "format", "--interface"] {
+            assert!(script.contains(word), "missing {word}");
+        }
+    }
+
+    #[test]
+    fn completions_reject_an_unknown_shell() {
+        let error = cli()
+            .try_get_matches_from(["ceyomur-sync", "completions", "cmd"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]
