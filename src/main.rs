@@ -135,7 +135,13 @@ fn cli() -> Command {
 
 fn setup(args: &WakeArgs) -> Result<()> {
     log::info!("Looking for a camera over Bluetooth");
-    let (mac, _link, details) = bluetooth::detect_and_wake(!args.no_gpio3)?;
+    let (mac, link, details) = bluetooth::detect_and_wake(!args.no_gpio3)?;
+    // Setup never joins the hotspot, so it cannot use the HTTP command the
+    // other commands send first.
+    log::info!("Turning off camera Wi-Fi over Bluetooth");
+    if let Err(error) = link.send_gpio2() {
+        log::warn!("turning off camera Wi-Fi: {error:#}");
+    }
     println!("Bluetooth MAC: {mac}");
     println!("Camera Wi-Fi SSID: {:?}", details.ssid);
     println!("Camera Wi-Fi password: {:?}", details.password);

@@ -213,8 +213,8 @@ fn password(value: &[u8]) -> Option<String> {
 }
 
 impl Link {
-    /// Send GPIO2, as the vendor app does once the camera has confirmed that
-    /// it is turning off its Wi-Fi.
+    /// Send GPIO2 to turn off the camera's Wi-Fi. The vendor app sends it
+    /// after asking the camera over HTTP to turn off its Wi-Fi.
     pub fn send_gpio2(&self) -> Result<()> {
         let objects = managed_objects(&self.connection)?;
         let service = gatt_child(&objects, &self.device, "org.bluez.GattService1", SERVICE)?;

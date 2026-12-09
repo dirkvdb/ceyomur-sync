@@ -28,8 +28,9 @@ Downloads photos and videos from a Ceyomur CY95 trail camera to `./recordings` o
 2. Run `just sync` to download recordings.
 
 When a command has woken the camera's hotspot, it turns the hotspot off again
-when done, as the vendor app does. If that fails, it logs a warning; the command
-itself still succeeds.
+when done, as the vendor app does: over HTTP, then with `GPIO2` over Bluetooth.
+Setup never joins the hotspot, so it only sends `GPIO2`. If turning the hotspot
+off fails, the command logs a warning and still succeeds.
 
 After waking the camera, setup and the camera commands acknowledge the Wi-Fi
 details it reports over Bluetooth, as the vendor app does, and also send the
