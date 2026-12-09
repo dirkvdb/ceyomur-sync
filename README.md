@@ -33,7 +33,7 @@ ceyomur-sync action format            # erase the SD card (asks first; --yes ski
 
 | Option | Environment variable | Default |
 | --- | --- | --- |
-| `--interface <IFACE>` | `WILDCAM_WIFI_INTERFACE` | `wld0` |
+| `--interface <IFACE>` | `WILDCAM_WIFI_INTERFACE` | `wlan0` |
 | `--bluetooth <MAC>` | `WILDCAM_BLUETOOTH_MAC` | from config file |
 | `[OUTPUT]` (sync only) | `WILDCAM_OUTPUT` | `./recordings` |
 

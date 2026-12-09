@@ -37,8 +37,8 @@ struct CameraArgs {
     #[arg(long, default_value = "192.168.8.120:80")]
     address: SocketAddrV4,
 
-    /// Wi-Fi interface to use, e.g. wlan0.
-    #[arg(long, env = "WILDCAM_WIFI_INTERFACE", default_value = "wld0")]
+    /// Wi-Fi interface to use.
+    #[arg(long, env = "WILDCAM_WIFI_INTERFACE", default_value = "wlan0")]
     interface: String,
 
     /// Camera Bluetooth MAC address, overriding the one `setup` saved in the

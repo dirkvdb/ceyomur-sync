@@ -1,20 +1,20 @@
 # Build and sync recordings; the camera's Bluetooth MAC comes from the config file saved by setup.
-sync interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
+sync interface=env("WILDCAM_WIFI_INTERFACE", "wlan0"):
     cargo build --release --locked
     ./target/release/ceyomur-sync --interface {{ quote(interface) }}
 
 # Dump read-only camera information using the same credentials as sync.
-info interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
+info interface=env("WILDCAM_WIFI_INTERFACE", "wlan0"):
     cargo build --release --locked
     ./target/release/ceyomur-sync info --interface {{ quote(interface) }}
 
 # Set the camera's date and time from this computer's local time.
-syncdatetime interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
+syncdatetime interface=env("WILDCAM_WIFI_INTERFACE", "wlan0"):
     cargo build --release --locked
     ./target/release/ceyomur-sync syncdatetime --interface {{ quote(interface) }}
 
 # Show the camera's live view in mpv; the camera's Wi-Fi is turned off once the player closes.
-liveview interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
+liveview interface=env("WILDCAM_WIFI_INTERFACE", "wlan0"):
     cargo build --release --locked
     ./target/release/ceyomur-sync liveview --interface {{ quote(interface) }}
 
