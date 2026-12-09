@@ -53,7 +53,7 @@ pub struct WifiDetails {
 /// notification handshake alone wakes the camera.
 pub fn wake(mac: &str, gpio3: bool) -> Result<(Link, WifiDetails)> {
     let connection = connect_to_bluez()?;
-    let (device, _) = find_camera(&connection, |address| address.eq_ignore_ascii_case(mac))?
+    let (device, _) = find_camera(&connection, |address, _| address.eq_ignore_ascii_case(mac))?
         .with_context(|| format!("camera {mac} is not advertising over Bluetooth"))?;
     wake_device(connection, device, gpio3)
 }
@@ -62,18 +62,25 @@ pub fn wake(mac: &str, gpio3: bool) -> Result<(Link, WifiDetails)> {
 /// with the Wi-Fi details it reports.
 pub fn detect_and_wake(gpio3: bool) -> Result<(String, Link, WifiDetails)> {
     let connection = connect_to_bluez()?;
-    let (device, mac) = find_camera(&connection, has_camera_prefix)?
-        .context("no camera with a D2:35 Bluetooth MAC prefix found")?;
+    let (device, mac) = find_camera(&connection, |_, name| name.is_some_and(is_camera_name))?
+        .with_context(|| {
+            format!(
+                "no camera found over Bluetooth (looking for a name containing {})",
+                CAMERA_NAMES.join(", ")
+            )
+        })?;
     log::info!("Waking camera at {mac} over Bluetooth");
     let (link, details) = wake_device(connection, device, gpio3)
         .with_context(|| format!("waking camera {mac} over Bluetooth"))?;
     Ok((mac, link, details))
 }
 
-fn has_camera_prefix(address: &str) -> bool {
-    address
-        .get(..6)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("D2:35:"))
+/// Parts of the Bluetooth names the vendor app accepts as cameras.
+const CAMERA_NAMES: [&str; 3] = ["CMT", "JGHT-", "HTC-"];
+
+fn is_camera_name(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    CAMERA_NAMES.iter().any(|part| name.contains(part))
 }
 
 fn connect_to_bluez() -> Result<Connection> {
@@ -318,11 +325,32 @@ impl Link {
     }
 }
 
-/// Find a matching BlueZ device that is connected or seen during an LE scan.
+/// Find a BlueZ device whose address and name (if it has one) `matches`, that
+/// is connected or seen during an LE scan.
 fn find_camera(
     connection: &Connection,
-    matches: impl Fn(&str) -> bool,
+    matches: impl Fn(&str, Option<&str>) -> bool,
 ) -> Result<Option<(OwnedObjectPath, String)>> {
+    Ok(search(connection, matches)?.map(|device| {
+        match &device.name {
+            Some(name) => log::info!("Found camera {name:?} at {}", device.address),
+            None => log::info!("Found camera at {} (no Bluetooth name)", device.address),
+        }
+        (device.path, device.address)
+    }))
+}
+
+/// A BlueZ device and what it reports about itself.
+struct Device {
+    path: OwnedObjectPath,
+    address: String,
+    name: Option<String>,
+}
+
+fn search(
+    connection: &Connection,
+    matches: impl Fn(&str, Option<&str>) -> bool,
+) -> Result<Option<Device>> {
     let objects = managed_objects(connection)?;
     if let Some(connected) = device(&objects, &matches, |properties| {
         properties
@@ -368,13 +396,20 @@ fn find_camera(
 
 fn device(
     objects: &ManagedObjects,
-    matches: &impl Fn(&str) -> bool,
+    matches: &impl Fn(&str, Option<&str>) -> bool,
     available: impl Fn(&HashMap<String, OwnedValue>) -> bool,
-) -> Option<(OwnedObjectPath, String)> {
+) -> Option<Device> {
     objects.iter().find_map(|(path, interfaces)| {
         let properties = interface(interfaces, "org.bluez.Device1")?;
         let address = properties.get("Address")?.downcast_ref::<&str>().ok()?;
-        (matches(address) && available(properties)).then(|| (path.clone(), address.to_owned()))
+        let name = properties
+            .get("Name")
+            .and_then(|name| name.downcast_ref::<&str>().ok());
+        (matches(address, name) && available(properties)).then(|| Device {
+            path: path.clone(),
+            address: address.to_owned(),
+            name: name.map(str::to_owned),
+        })
     })
 }
 
@@ -444,7 +479,7 @@ fn wait_until(timeout: Duration, mut ready: impl FnMut() -> Result<bool>) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{Reported, has_camera_prefix};
+    use super::{Reported, is_camera_name};
     use std::net::Ipv4Addr;
 
     const BT: [u8; 15] = [
@@ -488,12 +523,22 @@ mod tests {
     }
 
     #[test]
-    fn camera_prefix_matches_without_regard_to_case() {
-        assert!(has_camera_prefix("d2:35:00:11:22:33"));
+    fn camera_names_match_the_vendor_app_without_regard_to_case() {
+        for name in [
+            "HTC-3436692b",
+            "htc-3436692b",
+            "JGHT-1234",
+            "My CMT cam",
+            "cmt",
+        ] {
+            assert!(is_camera_name(name), "did not match {name:?}");
+        }
     }
 
     #[test]
-    fn camera_prefix_rejects_other_devices() {
-        assert!(!has_camera_prefix("D2:36:00:11:22:33"));
+    fn camera_names_reject_other_devices() {
+        for name in ["Magic Trackpad", "HTC", "JGHT", ""] {
+            assert!(!is_camera_name(name), "matched {name:?}");
+        }
     }
 }
