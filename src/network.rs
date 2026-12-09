@@ -1,7 +1,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
 use nmrs::{
     ActiveConnection, ConnectByUuidConfig, ConnectionError, DeviceState, NetworkManager,
     SettingsPatch, WifiSecurity,

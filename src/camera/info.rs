@@ -20,7 +20,7 @@ const SECTIONS: [(&str, &str, ReadSection); 4] = [
 
 const DIAGNOSTICS: [(&str, &str); 7] = [
     ("3015", "File listing"),
-    ("3016", "Connectivity status"),
+    ("3016", "Camera mode"),
     ("3017", "Remaining storage capacity"),
     ("3019", "Battery status"),
     ("3022", "Hardware capabilities"),
@@ -228,7 +228,7 @@ impl Setting {
     fn options(&self, id: u16) -> impl Iterator<Item = (&str, &str)> {
         type Options = &'static [(&'static str, &'static str)];
         const FALLBACK_OPTIONS: &[(u16, Options)] = &[
-            (2008, &[("0", "On"), ("1", "Off")]),
+            (2008, &[("0", "Off"), ("1", "On")]),
             (
                 3008,
                 &[
@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn table_shows_date_stamp_without_a_menu_entry() {
-        for (value, label) in [("0", "On (0)"), ("1", "Off (1)")] {
+        for (value, label) in [("0", "Off (0)"), ("1", "On (1)")] {
             let mut report = Report::default();
             let xml = format!("<Function><Cmd>2008</Cmd><Status>{value}</Status></Function>");
             read_section(&xml, &mut report, Report::read_settings).unwrap();
@@ -693,7 +693,7 @@ mod tests {
             assert!(table.lines().any(|line| {
                 line.contains("2008 Date Stamp")
                     && line.contains(label)
-                    && line.contains("0: On, 1: Off")
+                    && line.contains("0: Off, 1: On")
             }));
         }
     }
