@@ -8,6 +8,11 @@ info interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
     cargo build --release --locked
     ./target/release/ceyomur-sync info --interface {{ quote(interface) }}
 
+# Set the camera's date and time from this computer's local time.
+syncdatetime interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
+    cargo build --release --locked
+    ./target/release/ceyomur-sync syncdatetime --interface {{ quote(interface) }}
+
 # Find the camera, show its Wi-Fi details, and save its Bluetooth MAC to the config file.
 setup:
     cargo run --release --locked -- setup

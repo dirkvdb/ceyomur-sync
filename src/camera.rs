@@ -17,7 +17,7 @@ mod action;
 mod config;
 mod info;
 pub use action::{format_sd_card, turn_off_wifi};
-pub use config::set_name;
+pub use config::{set_date_time, set_name};
 pub use info::dump as info;
 
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC

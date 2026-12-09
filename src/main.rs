@@ -115,6 +115,10 @@ fn cli() -> Command {
         .subcommand(CameraArgs::augment_args(
             Command::new("info").about("Show the camera's firmware, commands, and settings"),
         ))
+        .subcommand(CameraArgs::augment_args(
+            Command::new("syncdatetime")
+                .about("Set the camera's date and time from this computer's local time"),
+        ))
         .subcommand(
             Command::new("config")
                 .about("Change camera settings")
@@ -197,6 +201,12 @@ fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
         Some(("info", matches)) => {
             let args = CameraArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
             args.on_wifi(|address| camera::info(address, &mut std::io::stdout().lock()))
+        }
+        Some(("syncdatetime", matches)) => {
+            let args = CameraArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
+            args.on_wifi(camera::set_date_time)?;
+            println!("Camera date and time set.");
+            Ok(())
         }
         Some(("config", matches)) => {
             let name = matches
@@ -424,6 +434,17 @@ mod tests {
             CameraArgs::from_arg_matches(matches.subcommand_matches("info").unwrap()).unwrap();
         assert_eq!(args.address, SocketAddrV4::new([127, 0, 0, 1].into(), 8080));
         assert_eq!(args.bluetooth.as_deref(), Some("D2:35:00:11:22:33"));
+    }
+
+    #[test]
+    fn syncdatetime_parses_camera_flags() {
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "syncdatetime", "--interface", "wlan0"])
+            .unwrap();
+        let args =
+            CameraArgs::from_arg_matches(matches.subcommand_matches("syncdatetime").unwrap())
+                .unwrap();
+        assert_eq!(args.interface, "wlan0");
     }
 
     #[test]

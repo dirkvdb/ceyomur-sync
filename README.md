@@ -53,6 +53,18 @@ remaining AA battery percentage. Other status values are shown as reported by th
 diagnostic is marked `Unavailable` without hiding the rest of the report. `info`
 does not fetch Wi-Fi credentials, change settings, or download recordings.
 
+## Set the camera's date and time
+
+After setup, set the camera's clock to this computer's local time:
+
+```sh
+just syncdatetime wlan0
+```
+
+The command reads the clock only once it has joined the camera's Wi-Fi, so the
+time spent waking the camera does not make the camera late. It sends the date,
+then the time, to the second, as the vendor app does.
+
 ## Change the camera name
 
 After setup, run from the project directory:

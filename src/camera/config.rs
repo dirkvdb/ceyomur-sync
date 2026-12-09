@@ -2,6 +2,7 @@ use std::net::SocketAddrV4;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use jiff::ZonedDateTime;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use roxmltree::Document;
 
@@ -10,6 +11,33 @@ use super::{camera_agent, check_status, field, read_command};
 const NAME_COMMAND: &str = "9010";
 const MENU_QUERY: &str = "3031&str=all";
 const SAVE_COMMAND: &str = "3021";
+const DATE_COMMAND: &str = "3005";
+const TIME_COMMAND: &str = "3006";
+
+/// Set the camera's clock to this computer's local time, as the vendor app
+/// does from the phone's. The time is read only now, once the camera is
+/// reachable, so that waking it does not make the clock late.
+pub fn set_date_time(address: SocketAddrV4) -> Result<()> {
+    let agent = camera_agent(Duration::from_secs(10));
+    let now = ZonedDateTime::now();
+    log::info!(
+        "Setting the camera clock to {}",
+        now.strftime("%Y-%m-%d %H:%M:%S %Z")
+    );
+    set_clock(&now, |query| read_command(&agent, address, query))
+}
+
+fn set_clock(now: &ZonedDateTime, mut send: impl FnMut(&str) -> Result<String>) -> Result<()> {
+    for (command, format, what) in [
+        (DATE_COMMAND, "%Y-%m-%d", "date"),
+        (TIME_COMMAND, "%H:%M:%S", "time"),
+    ] {
+        let response = send(&format!("{command}&str={}", now.strftime(format)))
+            .with_context(|| format!("setting the camera {what}"))?;
+        check_status(&response, command)?;
+    }
+    Ok(())
+}
 
 pub fn set_name(address: SocketAddrV4, name: &str) -> Result<()> {
     let agent = camera_agent(Duration::from_secs(10));
@@ -71,6 +99,40 @@ mod tests {
 
     fn status(command: u16) -> String {
         format!("<Function><Cmd>{command}</Cmd><Status>0</Status></Function>")
+    }
+
+    #[test]
+    fn clock_is_set_to_the_local_date_then_time() {
+        let now = jiff::civil::date(2026, 12, 9)
+            .at(7, 5, 3, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap();
+        let mut steps = [
+            ("3005&str=2026-12-09", status(3005)),
+            ("3006&str=07:05:03", status(3006)),
+        ]
+        .into_iter();
+        set_clock(&now, |query| {
+            let (expected, response) = steps.next().unwrap();
+            assert_eq!(query, expected);
+            Ok(response)
+        })
+        .unwrap();
+        assert!(steps.next().is_none());
+    }
+
+    #[test]
+    fn clock_time_is_not_set_when_the_date_is_refused() {
+        let now = ZonedDateTime::now();
+        let error = set_clock(&now, |query| {
+            assert!(
+                query.starts_with("3005&str="),
+                "unexpected command: {query}"
+            );
+            Ok("<Function><Cmd>3005</Cmd><Status>-1</Status></Function>".to_owned())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("returned status -1"));
     }
 
     #[test]
