@@ -372,9 +372,7 @@ fn battery_level(root: Node<'_, '_>) -> Result<String> {
         .parse::<u8>()
         .context("invalid battery value")?;
     ensure!(value <= 100, "battery value out of range: {value}");
-    // The app shows 0% for raw 0 and 55% for raw 45.
-    let percentage = if value == 0 { 0 } else { 100 - value };
-    Ok(format!("AA Battery {percentage}%"))
+    Ok(format!("AA Battery {value}%"))
 }
 
 fn file_count(root: Node<'_, '_>) -> Result<String> {
@@ -456,7 +454,7 @@ mod tests {
             "Status: 0",
             "Free: 29.4 GiB",
             "Status: 1551368192",
-            "AA Battery 55%",
+            "AA Battery 45%",
             "Flag: 42",
             "Unavailable",
         ] {
