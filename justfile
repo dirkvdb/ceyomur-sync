@@ -13,6 +13,11 @@ syncdatetime interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
     cargo build --release --locked
     ./target/release/ceyomur-sync syncdatetime --interface {{ quote(interface) }}
 
+# Show the camera's live view in mpv; the camera's Wi-Fi is turned off once the player closes.
+liveview interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
+    cargo build --release --locked
+    ./target/release/ceyomur-sync liveview --interface {{ quote(interface) }}
+
 # Find the camera, show its Wi-Fi details, and save its Bluetooth MAC to the config file.
 setup:
     cargo run --release --locked -- setup

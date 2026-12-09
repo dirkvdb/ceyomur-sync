@@ -8,6 +8,8 @@
   packages = [
     pkgs.cargo-nextest
     pkgs.just
+    # Video player for the camera's live view.
+    pkgs.mpv
     pkgs.uv
   ];
   languages.rust.enable = true;

@@ -119,6 +119,9 @@ fn cli() -> Command {
             Command::new("syncdatetime")
                 .about("Set the camera's date and time from this computer's local time"),
         ))
+        .subcommand(CameraArgs::augment_args(Command::new("liveview").about(
+            "Show the camera's live view in mpv until the player is closed",
+        )))
         .subcommand(
             Command::new("config")
                 .about("Change camera settings")
@@ -198,15 +201,8 @@ fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
             let args = WakeArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
             setup(&args)
         }
-        Some(("info", matches)) => {
-            let args = CameraArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
-            args.on_wifi(|address| camera::info(address, &mut std::io::stdout().lock()))
-        }
-        Some(("syncdatetime", matches)) => {
-            let args = CameraArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
-            args.on_wifi(camera::set_date_time)?;
-            println!("Camera date and time set.");
-            Ok(())
+        Some((name @ ("info" | "syncdatetime" | "liveview"), matches)) => {
+            run_on_camera(name, matches)
         }
         Some(("config", matches)) => {
             let name = matches
@@ -229,6 +225,21 @@ fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
             let args = Args::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
             sync(args, progress)
         }
+    }
+}
+
+/// Run a subcommand that takes only the camera connection flags.
+fn run_on_camera(name: &str, matches: &ArgMatches) -> Result<()> {
+    let args = CameraArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
+    match name {
+        "info" => args.on_wifi(|address| camera::info(address, &mut std::io::stdout().lock())),
+        "syncdatetime" => {
+            args.on_wifi(camera::set_date_time)?;
+            println!("Camera date and time set.");
+            Ok(())
+        }
+        "liveview" => args.on_wifi(camera::live_view),
+        _ => unreachable!("{name} is not a camera subcommand"),
     }
 }
 
@@ -444,6 +455,16 @@ mod tests {
         let args =
             CameraArgs::from_arg_matches(matches.subcommand_matches("syncdatetime").unwrap())
                 .unwrap();
+        assert_eq!(args.interface, "wlan0");
+    }
+
+    #[test]
+    fn liveview_parses_camera_flags() {
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "liveview", "--interface", "wlan0"])
+            .unwrap();
+        let args =
+            CameraArgs::from_arg_matches(matches.subcommand_matches("liveview").unwrap()).unwrap();
         assert_eq!(args.interface, "wlan0");
     }
 

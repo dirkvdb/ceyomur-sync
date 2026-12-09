@@ -16,9 +16,11 @@ use crate::progress::Progress;
 mod action;
 mod config;
 mod info;
+mod liveview;
 pub use action::{format_sd_card, turn_off_wifi};
 pub use config::{set_date_time, set_name};
 pub use info::dump as info;
+pub use liveview::show as live_view;
 
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')

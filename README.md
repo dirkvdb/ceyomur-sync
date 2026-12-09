@@ -65,6 +65,20 @@ The command reads the clock only once it has joined the camera's Wi-Fi, so the
 time spent waking the camera does not make the camera late. It sends the date,
 then the time, to the second, as the vendor app does.
 
+## Live view
+
+To watch the camera's live view, run in the development shell (which provides
+[mpv](https://mpv.io)):
+
+```sh
+just liveview wlan0
+```
+
+The command joins the camera's Wi-Fi, uses the first stream URL the camera
+reports in its information (`3012`), or `http://<camera>:8192` as the vendor
+app does, and opens it in mpv. It waits until you close the player, then turns
+off the camera's Wi-Fi.
+
 ## Change the camera name
 
 After setup, run from the project directory:
