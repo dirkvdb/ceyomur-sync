@@ -182,13 +182,23 @@ impl Wifi {
     }
 
     /// The hotspot took about 20 s to appear in testing; join it as soon as it does.
+    /// The camera occasionally rejects its own password right after waking, so a
+    /// rejection is retried a few times before it is reported.
     fn join(&self, ssid: &str, password: &str) -> Result<()> {
+        const ATTEMPTS_PER_PASSWORD: u32 = 3;
         let deadline = Instant::now() + Duration::from_secs(120);
+        let mut rejections = 0;
         loop {
             let error = match self.try_join(ssid, password).map_err(|error| *error) {
                 Ok(()) => return Ok(()),
                 Err(ConnectionError::AuthFailed) => {
-                    bail!("the Wi-Fi password for {ssid} was rejected")
+                    rejections += 1;
+                    ensure!(
+                        rejections < ATTEMPTS_PER_PASSWORD,
+                        "the Wi-Fi password for {ssid} was rejected {rejections} times"
+                    );
+                    log::warn!("the Wi-Fi password for {ssid} was rejected; retrying");
+                    ConnectionError::AuthFailed
                 }
                 Err(error) => error,
             };
