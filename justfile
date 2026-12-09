@@ -1,4 +1,4 @@
-# Build and sync recordings; the camera's Bluetooth MAC and Wi-Fi credentials come from secretspec.
+# Build and sync recordings; the camera's Bluetooth MAC comes from the config file saved by setup.
 sync interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
     cargo build --release --locked
     ./target/release/ceyomur-sync --interface {{ quote(interface) }}
@@ -8,7 +8,7 @@ info interface=env("WILDCAM_WIFI_INTERFACE", "wld0"):
     cargo build --release --locked
     ./target/release/ceyomur-sync info --interface {{ quote(interface) }}
 
-# Discover the camera's Bluetooth MAC and Wi-Fi network without secretspec.
+# Find the camera, show its Wi-Fi details, and save its Bluetooth MAC to the config file.
 setup:
     cargo run --release --locked -- setup
 

@@ -7,6 +7,16 @@ use roxmltree::Document;
 use super::{camera_agent, check_status, info::supported_commands, read_command};
 
 const FORMAT_COMMAND: &str = "3010";
+const WIFI_OFF_COMMAND: &str = "9018";
+
+/// Ask the camera to turn off its Wi-Fi hotspot.
+pub fn turn_off_wifi(address: SocketAddrV4) -> Result<()> {
+    turn_off_wifi_with(|query| read_command(&camera_agent(Duration::from_secs(10)), address, query))
+}
+
+fn turn_off_wifi_with(send: impl FnOnce(&str) -> Result<String>) -> Result<()> {
+    check_status(&send(WIFI_OFF_COMMAND)?, WIFI_OFF_COMMAND)
+}
 
 pub fn format_sd_card(address: SocketAddrV4) -> Result<()> {
     format_with(|query| read_command(&camera_agent(Duration::from_secs(30)), address, query))
@@ -48,6 +58,21 @@ mod tests {
         })
         .unwrap();
         assert!(steps.next().is_none());
+    }
+
+    #[test]
+    fn wifi_off_requires_a_zero_status() {
+        let send = |status: &'static str| {
+            move |query: &str| {
+                assert_eq!(query, "9018");
+                Ok(format!(
+                    "<Function><Cmd>9018</Cmd><Status>{status}</Status></Function>"
+                ))
+            }
+        };
+        turn_off_wifi_with(send("0")).unwrap();
+        let error = turn_off_wifi_with(send("-1")).unwrap_err();
+        assert!(error.to_string().contains("returned status -1"));
     }
 
     #[test]

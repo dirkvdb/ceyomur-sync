@@ -22,28 +22,35 @@ pub fn parse_mac(value: &str) -> Result<String, String> {
         .join(":"))
 }
 
+/// Join the camera's Wi-Fi, waking it over Bluetooth, and run `sync` on it.
+/// A hotspot this woke is turned off afterwards with `turn_off`.
 pub fn on_camera_wifi(
     interface: &str,
-    ssid: &str,
-    password: Option<&str>,
     mac: &str,
+    gpio3: bool,
     sync: impl FnOnce() -> Result<()>,
+    turn_off: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let wifi = Wifi::new(interface)?;
-    if wifi.connected_to(ssid)? {
+    if wifi.connected_to_camera()? {
         return sync();
     }
 
     let previous = wifi.active_profile()?;
     log::info!("Waking camera at {mac} over Bluetooth");
-    let link = retry(|| bluetooth::wake(mac)).context("waking camera over Bluetooth")?;
+    let (link, details) =
+        retry(|| bluetooth::wake(mac, gpio3)).context("waking camera over Bluetooth")?;
+    let ssid = &details.ssid;
 
     let result = (|| {
         log::info!("Waiting for camera Wi-Fi {ssid} on {interface}");
-        wifi.join(ssid, password).context("joining camera Wi-Fi")?;
+        wifi.join(ssid, &details.password)
+            .context("joining camera Wi-Fi")?;
         log::info!("Connected to camera Wi-Fi {ssid:?} on {interface}");
         wifi.disable_autoconnect()?;
-        sync()
+        let synced = sync();
+        turn_off_camera_wifi(&link, turn_off);
+        synced
     })();
     // Hold the Bluetooth link for the whole sync: it is unknown whether the
     // camera keeps its hotspot up once the link drops.
@@ -61,29 +68,19 @@ pub fn on_camera_wifi(
     }
 }
 
-const CAMERA_SSID_PREFIX: &str = "CEYOMUR";
-
-/// Scan for the camera's hotspot without joining it.
-pub fn detect_camera_ssid() -> Result<String> {
-    let (runtime, nm) = wifi_client()?;
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        // RequestScan is asynchronous and may be refused if a scan is already running.
-        if let Err(error) = runtime.block_on(nm.scan_networks(None)) {
-            log::debug!("requesting Wi-Fi scan: {error}");
-        }
-        thread::sleep(Duration::from_secs(3));
-        let networks = runtime
-            .block_on(nm.list_networks(None))
-            .context("listing Wi-Fi networks")?;
-        if let Some(network) = networks.into_iter().find(|n| is_camera_ssid(&n.ssid)) {
-            return Ok(network.ssid);
-        }
-        if Instant::now() >= deadline {
-            bail!("no Wi-Fi SSID starting with {CAMERA_SSID_PREFIX} found within 60 s");
-        }
+/// Turn off the camera's hotspot as the vendor app does: over HTTP, then with
+/// GPIO2 over Bluetooth once the camera has confirmed.
+fn turn_off_camera_wifi(link: &bluetooth::Link, turn_off: impl FnOnce() -> Result<()>) {
+    log::info!("Turning off camera Wi-Fi");
+    let result = turn_off()
+        .context("asking the camera to turn off its Wi-Fi")
+        .and_then(|()| link.send_gpio2());
+    if let Err(error) = result {
+        log::warn!("turning off camera Wi-Fi: {error:#}");
     }
 }
+
+const CAMERA_SSID_PREFIX: &str = "CEYOMUR";
 
 fn is_camera_ssid(ssid: &str) -> bool {
     ssid.get(..CAMERA_SSID_PREFIX.len())
@@ -121,11 +118,14 @@ impl Wifi {
         })
     }
 
-    fn connected_to(&self, ssid: &str) -> Result<bool> {
+    /// Whether the interface is already on a camera's hotspot, so there is
+    /// nothing to wake or join.
+    fn connected_to_camera(&self) -> Result<bool> {
         let device = self
             .runtime
             .block_on(self.nm.wifi_device_by_interface(&self.interface))?;
-        Ok(device.state == DeviceState::Activated && device.active_ssid.as_deref() == Some(ssid))
+        Ok(device.state == DeviceState::Activated
+            && device.active_ssid.as_deref().is_some_and(is_camera_ssid))
     }
 
     /// UUID of the profile currently active on the interface, if any.
@@ -182,15 +182,11 @@ impl Wifi {
     }
 
     /// The hotspot took about 20 s to appear in testing; join it as soon as it does.
-    fn join(&self, ssid: &str, password: Option<&str>) -> Result<()> {
+    fn join(&self, ssid: &str, password: &str) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             let error = match self.try_join(ssid, password).map_err(|error| *error) {
                 Ok(()) => return Ok(()),
-                Err(ConnectionError::MissingPassword) => bail!(
-                    "NetworkManager has no saved password for {ssid}; \
-                     set WILDCAM_WIFI_PASSWORD or save the camera's Wi-Fi in NetworkManager"
-                ),
                 Err(ConnectionError::AuthFailed) => {
                     bail!("the Wi-Fi password for {ssid} was rejected")
                 }
@@ -205,7 +201,7 @@ impl Wifi {
         }
     }
 
-    fn try_join(&self, ssid: &str, password: Option<&str>) -> Result<(), Box<ConnectionError>> {
+    fn try_join(&self, ssid: &str, password: &str) -> Result<(), Box<ConnectionError>> {
         let interface = Some(self.interface.as_str());
         self.runtime
             .block_on(async {
@@ -213,17 +209,11 @@ impl Wifi {
                 // below still reflects the latest results.
                 let _ = self.nm.scan_networks(interface).await;
                 let networks = self.nm.list_networks(interface).await?;
-                let network = networks
-                    .iter()
-                    .find(|network| network.ssid == ssid)
-                    .ok_or(ConnectionError::NotFound)?;
-                let security = match password {
-                    Some(password) => WifiSecurity::WpaPsk {
-                        psk: password.to_owned(),
-                    },
-                    None if !network.secured => WifiSecurity::Open,
-                    // An empty key tells nmrs to use the password saved in NetworkManager.
-                    None => WifiSecurity::WpaPsk { psk: String::new() },
+                if !networks.iter().any(|network| network.ssid == ssid) {
+                    return Err(ConnectionError::NotFound);
+                }
+                let security = WifiSecurity::WpaPsk {
+                    psk: password.to_owned(),
                 };
                 self.nm.connect(ssid, interface, security).await
             })

@@ -4,7 +4,7 @@ Downloads photos and videos from a Ceyomur CY95 trail camera to `./recordings` o
 
 ## Getting started
 
-1. Near the camera, enter the development shell and run setup before configuring secrets:
+1. Near the camera, enter the development shell and run setup:
 
    ```sh
    devenv shell
@@ -12,25 +12,33 @@ Downloads photos and videos from a Ceyomur CY95 trail camera to `./recordings` o
    ```
 
    Setup wakes the camera's hotspot over Bluetooth and prints its Bluetooth MAC
-   address and Wi-Fi network name (SSID) without joining the network.
+   address and the Wi-Fi network name (SSID) and password the camera reports
+   over Bluetooth, without joining the network. It saves the MAC address to
+   `$XDG_CONFIG_HOME/ceyomur-sync/config.toml` (`~/.config/ceyomur-sync/config.toml`
+   by default):
 
-2. Run `secretspec check` and fill in the missing values when prompted:
+   ```toml
+   bluetooth_mac = "D2:35:34:36:69:2B"
+   ```
 
-   - `WILDCAM_BLUETOOTH_MAC`: the Bluetooth MAC address printed by setup.
-   - `WILDCAM_WIFI_SSID`: the Wi-Fi network name printed by setup, without the surrounding quotes.
-   - `WILDCAM_WIFI_PASSWORD`: the camera's Wi-Fi password (usually `12345678`).
+   To use another camera without changing the file, pass `--bluetooth <MAC>` or
+   set `WILDCAM_BLUETOOTH_MAC`. The Wi-Fi network name and password are not
+   stored: each command reads them from the camera over Bluetooth.
 
-   `secretspec.toml` declares the required fields; store the values in the
-   configured keyring, not in the file. To update an existing value, run
-   `secretspec set WILDCAM_WIFI_PASSWORD` (or use the name of the field you want
-   to change) and enter the new value at the prompt. If you upgraded from the
-   old project name, rerun `secretspec check` to fill in any missing entries.
+2. Run `just sync` to download recordings.
 
-3. Run `just sync` to download recordings.
+When a command has woken the camera's hotspot, it turns the hotspot off again
+when done, as the vendor app does. If that fails, it logs a warning; the command
+itself still succeeds.
+
+After waking the camera, setup and the camera commands acknowledge the Wi-Fi
+details it reports over Bluetooth, as the vendor app does, and also send the
+`GPIO3` wake command. Pass `--no-gpio3` to test whether the camera's hotspot
+starts without it.
 
 ## Camera information
 
-Run `just info` after configuring Secretspec. The `info` subcommand uses the
+Run `just info` after setup. The `info` subcommand uses the
 same camera connection as sync and prints firmware, supported command IDs, and
 current settings with their available options. When the menu does not provide a
 name, `info` shows the numeric ID with a known label if available.
@@ -47,14 +55,13 @@ does not fetch Wi-Fi credentials, change settings, or download recordings.
 
 ## Change the camera name
 
-With Secretspec configured, run from the project directory:
+After setup, run from the project directory:
 
 ```sh
 cargo run --release -- config name "New Name"
 ```
 
-The CLI reads camera credentials from the configured keyring without a
-`secretspec run` wrapper. The Wi-Fi interface defaults to `wld0`; set
+The Wi-Fi interface defaults to `wld0`; set
 `WILDCAM_WIFI_INTERFACE` or pass `--interface wlan0` if yours differs.
 
 `name` is the only supported configuration change. The command checks that the

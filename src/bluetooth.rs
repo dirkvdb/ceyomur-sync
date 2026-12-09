@@ -1,11 +1,13 @@
 //! Waking the CY95's Wi-Fi hotspot over Bluetooth LE through BlueZ's D-Bus API.
 
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use zbus::blocking::fdo::ObjectManagerProxy;
+use zbus::blocking::fdo::{ObjectManagerProxy, PropertiesProxy};
 use zbus::blocking::proxy::Builder;
 use zbus::blocking::{Connection, Proxy, connection};
 use zbus::fdo::ManagedObjects;
@@ -14,13 +16,12 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 const BLUEZ: &str = "org.bluez";
 const SERVICE: &str = "0000ffe0-0000-1000-8000-00805f9b34fb";
-const WAKE: &str = "0000ffe9-0000-1000-8000-00805f9b34fb";
-/// The camera ignores the wake command unless a client is subscribed to both
-/// of these, even though it never sends anything on them.
-const NOTIFY: [&str; 2] = [
-    "0000ffeb-0000-1000-8000-00805f9b34fb",
-    "0000ffea-0000-1000-8000-00805f9b34fb",
-];
+const COMMAND: &str = "0000ffe9-0000-1000-8000-00805f9b34fb";
+/// Once subscribed, the camera repeats each Wi-Fi detail here until it is
+/// acknowledged. Without a subscription, the camera ignores GPIO3.
+const NOTIFY: &str = "0000ffeb-0000-1000-8000-00805f9b34fb";
+/// The vendor app reads the firmware version here before sending GPIO3.
+const VERSION: &str = "0000ffea-0000-1000-8000-00805f9b34fb";
 
 /// An open Bluetooth link to the camera. BlueZ ends the notification
 /// subscriptions when this D-Bus connection closes, so keep the link until the
@@ -40,23 +41,33 @@ impl Drop for Link {
     }
 }
 
-/// Ask the camera at `mac` to start its Wi-Fi hotspot.
-pub fn wake(mac: &str) -> Result<Link> {
+/// The camera's Wi-Fi details, as it reports them over Bluetooth.
+pub struct WifiDetails {
+    pub ssid: String,
+    pub password: String,
+    pub address: Option<Ipv4Addr>,
+}
+
+/// Ask the camera at `mac` to start its Wi-Fi hotspot and return the Wi-Fi
+/// details it reports. Sending GPIO3 can be skipped to test whether the
+/// notification handshake alone wakes the camera.
+pub fn wake(mac: &str, gpio3: bool) -> Result<(Link, WifiDetails)> {
     let connection = connect_to_bluez()?;
     let (device, _) = find_camera(&connection, |address| address.eq_ignore_ascii_case(mac))?
         .with_context(|| format!("camera {mac} is not advertising over Bluetooth"))?;
-    wake_device(connection, device)
+    wake_device(connection, device, gpio3)
 }
 
-/// Find a nearby CY95 and ask it to start its Wi-Fi hotspot.
-pub fn detect_and_wake() -> Result<(String, Link)> {
+/// Find a nearby CY95, ask it to start its Wi-Fi hotspot, and return its MAC
+/// with the Wi-Fi details it reports.
+pub fn detect_and_wake(gpio3: bool) -> Result<(String, Link, WifiDetails)> {
     let connection = connect_to_bluez()?;
     let (device, mac) = find_camera(&connection, has_camera_prefix)?
         .context("no camera with a D2:35 Bluetooth MAC prefix found")?;
     log::info!("Waking camera at {mac} over Bluetooth");
-    let link = wake_device(connection, device)
+    let (link, details) = wake_device(connection, device, gpio3)
         .with_context(|| format!("waking camera {mac} over Bluetooth"))?;
-    Ok((mac, link))
+    Ok((mac, link, details))
 }
 
 fn has_camera_prefix(address: &str) -> bool {
@@ -72,23 +83,144 @@ fn connect_to_bluez() -> Result<Connection> {
         .context("connecting to the system D-Bus")
 }
 
-fn wake_device(connection: Connection, device: OwnedObjectPath) -> Result<Link> {
+fn wake_device(
+    connection: Connection,
+    device: OwnedObjectPath,
+    gpio3: bool,
+) -> Result<(Link, WifiDetails)> {
     let link = Link { connection, device };
 
     link.connect()?;
     let objects = managed_objects(&link.connection)?;
     let service = gatt_child(&objects, &link.device, "org.bluez.GattService1", SERVICE)?;
-    link.subscribe(&objects, &service)?;
+    let notifications = link.subscribe(&objects, &service)?;
+    link.read_version(&objects, &service)?;
 
-    // The camera only reacts to GPIO3 as a write without response.
+    let command = link.characteristic(&objects, &service, COMMAND)?;
+    if gpio3 {
+        write(&command, b"GPIO3")?;
+    } else {
+        log::info!("Not sending GPIO3 to the camera");
+    }
+    let details = handshake(&notifications, |reply| write(&command, reply))
+        .context("reading the camera's Wi-Fi details over Bluetooth")?;
+    Ok((link, details))
+}
+
+/// Send `bytes` to the camera's command characteristic. The camera only
+/// reacts to commands written without response.
+fn write(command: &Proxy<'_>, bytes: &[u8]) -> Result<()> {
     let options = HashMap::from([("type", Value::from("command"))]);
-    link.characteristic(&objects, &service, WAKE)?
-        .call::<_, _, ()>("WriteValue", &(b"GPIO3".to_vec(), options))
-        .context("sending GPIO3 to the camera")?;
-    Ok(link)
+    command
+        .call::<_, _, ()>("WriteValue", &(bytes.to_vec(), options))
+        .with_context(|| format!("sending {} to the camera", String::from_utf8_lossy(bytes)))
+}
+
+/// Acknowledge each Wi-Fi detail the camera notifies until it has reported
+/// all of them, as the vendor app does.
+fn handshake(
+    notifications: &Receiver<Vec<u8>>,
+    mut send: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<WifiDetails> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut reported = Reported::default();
+    loop {
+        if let Some(details) = reported.details() {
+            return Ok(details);
+        }
+        let value = notifications
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .context("camera did not report all of its Wi-Fi details")?;
+        log::debug!("camera notification {value:02x?}");
+        if let Some(reply) = reported.record(&value) {
+            send(&reply)?;
+        }
+    }
+}
+
+/// The Wi-Fi details the camera has notified so far.
+#[derive(Default)]
+struct Reported {
+    ssid: Option<String>,
+    ssid_suffix: Option<String>,
+    password: Option<String>,
+    address: Option<Ipv4Addr>,
+}
+
+impl Reported {
+    /// Record a notification and return the command that acknowledges it, or
+    /// `None` if it is not one the vendor app accepts.
+    fn record(&mut self, value: &[u8]) -> Option<[u8; 5]> {
+        let tag = value.get(..4)?;
+        match tag {
+            b"[SD]" => self.ssid = Some(text(&value[4..])),
+            b"[PD]" => self.password = Some(password(value)?),
+            b"[BT]" => self.record_bt(value)?,
+            _ => return None,
+        }
+        Some([b'G', b'E', b'T', tag[1], tag[2]])
+    }
+
+    /// `[BT]` is binary: a status byte, six bytes the SSID ends with in hex,
+    /// and optionally the camera's IPv4 address.
+    fn record_bt(&mut self, value: &[u8]) -> Option<()> {
+        if !matches!(value.len(), 11 | 15) {
+            return None;
+        }
+        log::debug!("camera [BT] status {:?}", char::from(value[4]));
+        self.ssid_suffix = Some(
+            value[5..11]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        );
+        self.address = value
+            .get(11..15)
+            .and_then(|octets| <[u8; 4]>::try_from(octets).ok())
+            .map(Ipv4Addr::from);
+        Some(())
+    }
+
+    fn details(&self) -> Option<WifiDetails> {
+        let ssid = self.ssid.as_deref()?;
+        let suffix = self.ssid_suffix.as_deref()?;
+        Some(WifiDetails {
+            ssid: if ssid.contains(suffix) {
+                ssid.to_owned()
+            } else {
+                format!("{ssid}{suffix}")
+            },
+            password: self.password.clone()?,
+            address: self.address,
+        })
+    }
+}
+
+/// The camera pads its text notifications with zero bytes.
+fn text(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .filter(|&&byte| byte != 0)
+        .map(|&byte| char::from(byte))
+        .collect()
+}
+
+/// `[PD]` holds the eight-character Wi-Fi password, optionally followed by
+/// four characters the vendor app compares against its saved password.
+fn password(value: &[u8]) -> Option<String> {
+    let text = text(value);
+    matches!(text.chars().count(), 12 | 16).then(|| text.chars().skip(4).take(8).collect())
 }
 
 impl Link {
+    /// Send GPIO2, as the vendor app does once the camera has confirmed that
+    /// it is turning off its Wi-Fi.
+    pub fn send_gpio2(&self) -> Result<()> {
+        let objects = managed_objects(&self.connection)?;
+        let service = gatt_child(&objects, &self.device, "org.bluez.GattService1", SERVICE)?;
+        write(&self.characteristic(&objects, &service, COMMAND)?, b"GPIO2")
+    }
+
     /// Connect to the camera and wait until BlueZ has resolved its GATT services.
     fn connect(&self) -> Result<()> {
         let device = proxy(&self.connection, &self.device, "org.bluez.Device1")?;
@@ -109,21 +241,68 @@ impl Link {
         Ok(())
     }
 
-    /// Subscribe to the characteristics the camera requires before waking.
-    fn subscribe(&self, objects: &ManagedObjects, service: &OwnedObjectPath) -> Result<()> {
-        for uuid in NOTIFY {
-            let characteristic = self.characteristic(objects, service, uuid)?;
-            characteristic
-                .call::<_, _, ()>("StartNotify", &())
-                .with_context(|| format!("subscribing to camera characteristic {uuid}"))?;
-            ensure!(
-                wait_until(Duration::from_secs(5), || Ok(
-                    characteristic.get_property::<bool>("Notifying")?
-                ))?,
-                "camera characteristic {uuid} did not start notifying"
-            );
-            thread::sleep(Duration::from_secs(1));
-        }
+    /// Subscribe to the notifications the camera requires before waking, and
+    /// return the values it notifies.
+    fn subscribe(
+        &self,
+        objects: &ManagedObjects,
+        service: &OwnedObjectPath,
+    ) -> Result<Receiver<Vec<u8>>> {
+        let path = gatt_child(objects, service, "org.bluez.GattCharacteristic1", NOTIFY)?;
+        // Listen before subscribing so that no notification is missed.
+        let notifications = self.notifications(&path)?;
+        let characteristic = proxy(&self.connection, &path, "org.bluez.GattCharacteristic1")?;
+        characteristic
+            .call::<_, _, ()>("StartNotify", &())
+            .with_context(|| format!("subscribing to camera characteristic {NOTIFY}"))?;
+        ensure!(
+            wait_until(Duration::from_secs(5), || Ok(
+                characteristic.get_property::<bool>("Notifying")?
+            ))?,
+            "camera characteristic {NOTIFY} did not start notifying"
+        );
+        thread::sleep(Duration::from_secs(1));
+        Ok(notifications)
+    }
+
+    /// Forward the values BlueZ reports for the characteristic at `path` until
+    /// the receiver is dropped.
+    fn notifications(&self, path: &OwnedObjectPath) -> Result<Receiver<Vec<u8>>> {
+        let signals = PropertiesProxy::builder(&self.connection)
+            .destination(BLUEZ)?
+            .path(path.clone().into_inner())?
+            .cache_properties(CacheProperties::No)
+            .build()?
+            .receive_properties_changed()
+            .context("listening for camera notifications")?;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            for signal in signals {
+                let value = signal.args().ok().and_then(|args| {
+                    let value = args.changed_properties().get("Value")?.try_clone().ok()?;
+                    Vec::<u8>::try_from(value).ok()
+                });
+                if let Some(value) = value
+                    && sender.send(value).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(receiver)
+    }
+
+    /// Read the firmware version, as the vendor app does before waking.
+    fn read_version(&self, objects: &ManagedObjects, service: &OwnedObjectPath) -> Result<()> {
+        let options = HashMap::<&str, Value>::new();
+        let version = self
+            .characteristic(objects, service, VERSION)?
+            .call::<_, _, Vec<u8>>("ReadValue", &(options,))
+            .context("reading the camera firmware version")?;
+        log::info!(
+            "Camera firmware version: {:?}",
+            String::from_utf8_lossy(&version).trim_end_matches('\0')
+        );
         thread::sleep(Duration::from_secs(1));
         Ok(())
     }
@@ -265,7 +444,48 @@ fn wait_until(timeout: Duration, mut ready: impl FnMut() -> Result<bool>) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::has_camera_prefix;
+    use super::{Reported, has_camera_prefix};
+    use std::net::Ipv4Addr;
+
+    const BT: [u8; 15] = [
+        b'[', b'B', b'T', b']', b'1', 0xa0, 0x5e, 0x6c, 0xe6, 0xc3, 0x2c, 192, 168, 8, 120,
+    ];
+
+    #[test]
+    fn handshake_acknowledges_and_combines_the_wifi_details() {
+        let mut reported = Reported::default();
+        assert_eq!(reported.record(b"[SD]CEYOMUR-\0\0\0\0"), Some(*b"GETSD"));
+        assert_eq!(reported.record(b"[PD]12345678\0\0\0\0"), Some(*b"GETPD"));
+        assert!(reported.details().is_none());
+        assert_eq!(reported.record(&BT), Some(*b"GETBT"));
+
+        let details = reported.details().unwrap();
+        assert_eq!(details.ssid, "CEYOMUR-a05e6ce6c32c");
+        assert_eq!(details.password, "12345678");
+        assert_eq!(details.address, Some(Ipv4Addr::new(192, 168, 8, 120)));
+    }
+
+    #[test]
+    fn handshake_keeps_a_full_ssid_and_drops_the_password_suffix() {
+        let mut reported = Reported::default();
+        reported.record(b"[SD]CEYOMUR-a05e6ce6c32c");
+        reported.record(b"[PD]87654321abcd");
+        reported.record(&BT[..11]);
+        let details = reported.details().unwrap();
+        assert_eq!(details.ssid, "CEYOMUR-a05e6ce6c32c");
+        assert_eq!(details.password, "87654321");
+        assert_eq!(details.address, None);
+    }
+
+    #[test]
+    fn handshake_ignores_notifications_the_app_rejects() {
+        let mut reported = Reported::default();
+        assert_eq!(reported.record(b"[PD]1234"), None);
+        assert_eq!(reported.record(&BT[..12]), None);
+        assert_eq!(reported.record(b"[XX]1"), None);
+        assert_eq!(reported.record(b"[S"), None);
+        assert!(reported.details().is_none());
+    }
 
     #[test]
     fn camera_prefix_matches_without_regard_to_case() {

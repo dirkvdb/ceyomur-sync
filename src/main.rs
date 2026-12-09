@@ -1,5 +1,6 @@
 mod bluetooth;
 mod camera;
+mod config;
 mod network;
 mod progress;
 
@@ -11,8 +12,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{ArgMatches, Args as _, Command, CommandFactory, FromArgMatches, Parser};
-use secretspec::{NamedResolution, Secrets};
 
+use crate::config::Config;
 use crate::progress::Progress;
 
 #[derive(Parser)]
@@ -36,77 +37,43 @@ struct CameraArgs {
     #[arg(long, default_value = "192.168.8.120:80")]
     address: SocketAddrV4,
 
-    /// Camera Wi-Fi network (defaults to the value in Secretspec).
-    #[arg(long, env = "WILDCAM_WIFI_SSID")]
-    ssid: Option<String>,
-
     /// Wi-Fi interface to use, e.g. wlan0.
     #[arg(long, env = "WILDCAM_WIFI_INTERFACE", default_value = "wld0")]
     interface: String,
 
-    /// Camera Wi-Fi password (omit to use a saved profile or open network).
-    #[arg(long, env = "WILDCAM_WIFI_PASSWORD", hide_env_values = true)]
-    wifi_password: Option<String>,
-
-    /// Camera Bluetooth MAC address (defaults to the value in Secretspec).
+    /// Camera Bluetooth MAC address, overriding the one `setup` saved in the
+    /// config file.
     #[arg(long, env = "WILDCAM_BLUETOOTH_MAC", value_parser = network::parse_mac)]
     bluetooth: Option<String>,
+
+    #[command(flatten)]
+    wake: WakeArgs,
+}
+
+#[derive(clap::Args)]
+struct WakeArgs {
+    /// Don't send GPIO3 when waking the camera over Bluetooth, to test whether
+    /// the notification handshake alone starts its Wi-Fi.
+    #[arg(long)]
+    no_gpio3: bool,
 }
 
 impl CameraArgs {
-    fn on_wifi(mut self, action: impl FnOnce(SocketAddrV4) -> Result<()>) -> Result<()> {
-        if self.ssid.is_none() || self.bluetooth.is_none() {
-            let mut secrets = match std::env::var_os("SECRETSPEC_FILE") {
-                Some(path) => Secrets::load_from(std::path::Path::new(&path)),
-                None => Secrets::load(),
-            }
-            .context("loading Secretspec manifest; run from the project directory")?;
-            let provider =
-                std::env::var("SECRETSPEC_PROVIDER").unwrap_or_else(|_| "keyring".into());
-            secrets.set_provider(provider);
-            self.fill_credentials(|key| resolve_secret(&secrets, key))?;
-        }
-        let ssid = self
-            .ssid
-            .as_deref()
-            .context("missing WILDCAM_WIFI_SSID; run `secretspec check`")?;
-        let bluetooth = self
-            .bluetooth
-            .as_deref()
-            .context("missing WILDCAM_BLUETOOTH_MAC; run `secretspec check`")?;
+    fn on_wifi(self, action: impl FnOnce(SocketAddrV4) -> Result<()>) -> Result<()> {
+        let bluetooth = match self.bluetooth {
+            Some(mac) => mac,
+            None => Config::load()?.bluetooth_mac.context(
+                "no camera Bluetooth MAC configured; run `just setup` near the camera \
+                 or pass --bluetooth",
+            )?,
+        };
         network::on_camera_wifi(
             &self.interface,
-            ssid,
-            self.wifi_password.as_deref(),
-            bluetooth,
+            &bluetooth,
+            !self.wake.no_gpio3,
             || action(self.address),
+            || camera::turn_off_wifi(self.address),
         )
-    }
-
-    fn fill_credentials(&mut self, lookup: impl Fn(&str) -> Result<Option<String>>) -> Result<()> {
-        if self.ssid.is_none() {
-            self.ssid = lookup("WILDCAM_WIFI_SSID")?;
-        }
-        if self.bluetooth.is_none() {
-            self.bluetooth = lookup("WILDCAM_BLUETOOTH_MAC")?
-                .map(|value| network::parse_mac(&value).map_err(anyhow::Error::msg))
-                .transpose()
-                .context("invalid WILDCAM_BLUETOOTH_MAC in Secretspec")?;
-        }
-        if self.wifi_password.is_none() {
-            self.wifi_password = lookup("WILDCAM_WIFI_PASSWORD")?;
-        }
-        Ok(())
-    }
-}
-
-fn resolve_secret(secrets: &Secrets, key: &str) -> Result<Option<String>> {
-    match secrets
-        .resolve_named(key)
-        .with_context(|| format!("resolving {key} with Secretspec"))?
-    {
-        NamedResolution::Resolved(secret) => Ok(secret.value),
-        NamedResolution::Missing { .. } | NamedResolution::Undeclared => Ok(None),
     }
 }
 
@@ -142,9 +109,9 @@ fn parse_camera_name(name: &str) -> Result<String, String> {
 fn cli() -> Command {
     Args::command()
         .subcommand_negates_reqs(true)
-        .subcommand(
+        .subcommand(WakeArgs::augment_args(
             Command::new("setup").about("Detect a nearby camera and report its Wi-Fi details"),
-        )
+        ))
         .subcommand(CameraArgs::augment_args(
             Command::new("info").about("Show the camera's firmware, commands, and settings"),
         ))
@@ -166,14 +133,20 @@ fn cli() -> Command {
         )
 }
 
-fn setup() -> Result<()> {
+fn setup(args: &WakeArgs) -> Result<()> {
     log::info!("Looking for a camera over Bluetooth");
-    let (mac, _link) = bluetooth::detect_and_wake()?;
+    let (mac, _link, details) = bluetooth::detect_and_wake(!args.no_gpio3)?;
     println!("Bluetooth MAC: {mac}");
-    log::info!("Scanning for camera Wi-Fi");
-    let ssid = network::detect_camera_ssid()?;
-    println!("Camera Wi-Fi SSID: {ssid:?}");
-    println!("Camera Wi-Fi password is usually 12345678");
+    println!("Camera Wi-Fi SSID: {:?}", details.ssid);
+    println!("Camera Wi-Fi password: {:?}", details.password);
+    if let Some(address) = details.address {
+        println!("Camera IP address: {address}");
+    }
+    let path = Config {
+        bluetooth_mac: Some(mac),
+    }
+    .save()?;
+    println!("Saved the Bluetooth MAC to {}", path.display());
     Ok(())
 }
 
@@ -211,7 +184,10 @@ fn format_card(args: FormatArgs) -> Result<()> {
 
 fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
     match matches.subcommand() {
-        Some(("setup", _)) => setup(),
+        Some(("setup", matches)) => {
+            let args = WakeArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
+            setup(&args)
+        }
         Some(("info", matches)) => {
             let args = CameraArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
             args.on_wifi(|address| camera::info(address, &mut std::io::stdout().lock()))
@@ -296,13 +272,31 @@ mod tests {
     }
 
     #[test]
+    fn setup_and_sync_accept_no_gpio3() {
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "setup", "--no-gpio3"])
+            .unwrap();
+        let setup = matches.subcommand_matches("setup").unwrap();
+        assert!(WakeArgs::from_arg_matches(setup).unwrap().no_gpio3);
+
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "--no-gpio3"])
+            .unwrap();
+        assert!(
+            Args::from_arg_matches(&matches)
+                .unwrap()
+                .camera
+                .wake
+                .no_gpio3
+        );
+    }
+
+    #[test]
     fn sync_still_parses_without_a_subcommand() {
         let matches = cli()
             .try_get_matches_from([
                 "ceyomur-sync",
                 "photos",
-                "--ssid",
-                "CEYOMUR-test",
                 "--interface",
                 "wlan0",
                 "--bluetooth",
@@ -321,8 +315,6 @@ mod tests {
                 "config",
                 "name",
                 "New Name",
-                "--ssid",
-                "CEYOMUR-test",
                 "--interface",
                 "wlan0",
                 "--bluetooth",
@@ -391,23 +383,21 @@ mod tests {
     }
 
     #[test]
-    fn secretspec_fills_missing_credentials_without_replacing_overrides() {
-        let mut args = CameraArgs {
-            address: SocketAddrV4::new([192, 168, 8, 120].into(), 80),
-            ssid: Some("explicit-ssid".into()),
-            interface: "wlan0".into(),
-            wifi_password: None,
-            bluetooth: None,
-        };
-        args.fill_credentials(|key| match key {
-            "WILDCAM_BLUETOOTH_MAC" => Ok(Some("d23500112233".into())),
-            "WILDCAM_WIFI_PASSWORD" => Ok(Some("test-password".into())),
-            _ => panic!("unexpected lookup: {key}"),
-        })
-        .unwrap();
-        assert_eq!(args.ssid.as_deref(), Some("explicit-ssid"));
-        assert_eq!(args.bluetooth.as_deref(), Some("D2:35:00:11:22:33"));
-        assert_eq!(args.wifi_password.as_deref(), Some("test-password"));
+    fn camera_commands_reject_an_invalid_bluetooth_override() {
+        let error = cli()
+            .try_get_matches_from(["ceyomur-sync", "info", "--bluetooth", "not-a-mac"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn camera_commands_reject_removed_wifi_credential_flags() {
+        for flag in ["--ssid", "--wifi-password"] {
+            let error = cli()
+                .try_get_matches_from(["ceyomur-sync", "info", flag, "value"])
+                .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
     }
 
     #[test]
@@ -416,8 +406,6 @@ mod tests {
             .try_get_matches_from([
                 "ceyomur-sync",
                 "info",
-                "--ssid",
-                "CEYOMUR-test",
                 "--interface",
                 "wlan0",
                 "--bluetooth",
@@ -429,6 +417,7 @@ mod tests {
         let args =
             CameraArgs::from_arg_matches(matches.subcommand_matches("info").unwrap()).unwrap();
         assert_eq!(args.address, SocketAddrV4::new([127, 0, 0, 1].into(), 8080));
+        assert_eq!(args.bluetooth.as_deref(), Some("D2:35:00:11:22:33"));
     }
 
     #[test]

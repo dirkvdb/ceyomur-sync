@@ -16,7 +16,7 @@ use crate::progress::Progress;
 mod action;
 mod config;
 mod info;
-pub use action::format_sd_card;
+pub use action::{format_sd_card, turn_off_wifi};
 pub use config::set_name;
 pub use info::dump as info;
 
