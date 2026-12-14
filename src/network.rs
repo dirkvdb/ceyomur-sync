@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use nmrs::{
     ActiveConnection, ConnectByUuidConfig, ConnectionError, DeviceState, NetworkManager,
-    SettingsPatch, WifiSecurity,
+    SettingsPatch, WifiDevice, WifiSecurity,
 };
 use tokio::runtime::Runtime;
 
@@ -25,13 +25,14 @@ pub fn parse_mac(value: &str) -> Result<String, String> {
 /// Join the camera's Wi-Fi, waking it over Bluetooth, and run `sync` on it.
 /// A hotspot this woke is turned off afterwards with `turn_off`.
 pub fn on_camera_wifi(
-    interface: &str,
+    interface: Option<&str>,
     mac: &str,
     gpio3: bool,
     sync: impl FnOnce() -> Result<()>,
     turn_off: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let wifi = Wifi::new(interface)?;
+    let interface = &wifi.interface;
     if wifi.connected_to_camera()? {
         return sync();
     }
@@ -87,6 +88,30 @@ fn is_camera_ssid(ssid: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CAMERA_SSID_PREFIX))
 }
 
+fn is_on_camera_wifi(device: &WifiDevice) -> bool {
+    device.state == DeviceState::Activated
+        && device.active_ssid.as_deref().is_some_and(is_camera_ssid)
+}
+
+fn detect_wifi_interface(devices: &[WifiDevice]) -> Result<&str> {
+    devices
+        .iter()
+        .filter(|device| {
+            device.managed
+                && !device.interface.is_empty()
+                && matches!(device.state, DeviceState::Activated | DeviceState::Disconnected)
+        })
+        .min_by_key(|device| {
+            (
+                !is_on_camera_wifi(device),
+                device.state != DeviceState::Activated,
+                device.interface.as_str(),
+            )
+        })
+        .map(|device| device.interface.as_str())
+        .context("no available Wi-Fi interface managed by NetworkManager; check that Wi-Fi is enabled or pass --interface")
+}
+
 fn wifi_client() -> Result<(Runtime, NetworkManager)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -106,15 +131,28 @@ struct Wifi {
 }
 
 impl Wifi {
-    fn new(interface: &str) -> Result<Self> {
+    fn new(interface: Option<&str>) -> Result<Self> {
         let (runtime, nm) = wifi_client()?;
-        runtime
-            .block_on(nm.wifi_device_by_interface(interface))
-            .with_context(|| format!("finding Wi-Fi interface {interface}"))?;
+        let interface = match interface {
+            Some(interface) => {
+                runtime
+                    .block_on(nm.wifi_device_by_interface(interface))
+                    .with_context(|| format!("finding Wi-Fi interface {interface}"))?;
+                interface.to_owned()
+            }
+            None => {
+                let devices = runtime
+                    .block_on(nm.list_wifi_devices())
+                    .context("listing NetworkManager Wi-Fi interfaces")?;
+                let interface = detect_wifi_interface(&devices)?;
+                log::info!("Using Wi-Fi interface {interface}");
+                interface.to_owned()
+            }
+        };
         Ok(Self {
             runtime,
             nm,
-            interface: interface.to_owned(),
+            interface,
         })
     }
 
@@ -124,8 +162,7 @@ impl Wifi {
         let device = self
             .runtime
             .block_on(self.nm.wifi_device_by_interface(&self.interface))?;
-        Ok(device.state == DeviceState::Activated
-            && device.active_ssid.as_deref().is_some_and(is_camera_ssid))
+        Ok(is_on_camera_wifi(&device))
     }
 
     /// UUID of the profile currently active on the interface, if any.

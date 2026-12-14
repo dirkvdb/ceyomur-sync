@@ -38,9 +38,9 @@ struct CameraArgs {
     #[arg(long, default_value = "192.168.8.120:80")]
     address: SocketAddrV4,
 
-    /// Wi-Fi interface to use.
-    #[arg(long, env = "WILDCAM_WIFI_INTERFACE", default_value = "wlan0")]
-    interface: String,
+    /// Wi-Fi interface to use (auto-detected if omitted).
+    #[arg(long, env = "WILDCAM_WIFI_INTERFACE")]
+    interface: Option<String>,
 
     /// Camera Bluetooth MAC address, overriding the one `setup` saved in the
     /// config file.
@@ -69,7 +69,7 @@ impl CameraArgs {
             )?,
         };
         network::on_camera_wifi(
-            &self.interface,
+            self.interface.as_deref(),
             &bluetooth,
             !self.wake.no_gpio3,
             || action(self.address),
@@ -404,7 +404,7 @@ mod tests {
             .subcommand_matches("format")
             .unwrap();
         let args = FormatArgs::from_arg_matches(format).unwrap();
-        assert_eq!(args.camera.interface, "wlan0");
+        assert_eq!(args.camera.interface.as_deref(), Some("wlan0"));
         assert!(!args.yes);
     }
 
@@ -479,7 +479,7 @@ mod tests {
         let args =
             CameraArgs::from_arg_matches(matches.subcommand_matches("syncdatetime").unwrap())
                 .unwrap();
-        assert_eq!(args.interface, "wlan0");
+        assert_eq!(args.interface.as_deref(), Some("wlan0"));
     }
 
     #[test]
@@ -489,7 +489,7 @@ mod tests {
             .unwrap();
         let args =
             CameraArgs::from_arg_matches(matches.subcommand_matches("liveview").unwrap()).unwrap();
-        assert_eq!(args.interface, "wlan0");
+        assert_eq!(args.interface.as_deref(), Some("wlan0"));
     }
 
     #[test]

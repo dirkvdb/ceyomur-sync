@@ -54,9 +54,11 @@ ceyomur-sync action format            # erase the SD card (asks first; --yes ski
 
 | Option | Environment variable | Default |
 | --- | --- | --- |
-| `--interface <IFACE>` | `WILDCAM_WIFI_INTERFACE` | `wlan0` |
+| `--interface <IFACE>` | `WILDCAM_WIFI_INTERFACE` | auto-detected |
 | `--bluetooth <MAC>` | `WILDCAM_BLUETOOTH_MAC` | from config file |
 | `[OUTPUT]` (sync only) | `WILDCAM_OUTPUT` | `./recordings` |
+
+Auto-detection prefers a NetworkManager Wi-Fi interface already connected to the camera, then any connected Wi-Fi interface, then an available disconnected one. Ties are settled by interface name.
 
 Each command wakes the camera's hotspot over Bluetooth and turns it off again when done.
 
