@@ -84,6 +84,7 @@ pub fn sync(address: SocketAddrV4, output: &Path, progress: &Progress) -> Result
     }
     log::info!("{downloaded} downloaded, {skipped} already present, {failed} failed");
     ensure!(failed == 0, "could not sync {failed} recording(s)");
+    info::log_battery_status(address);
     Ok(())
 }
 

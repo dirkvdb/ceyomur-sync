@@ -18,15 +18,27 @@ const SECTIONS: [(&str, &str, ReadSection); 4] = [
     ("Settings menu", "3031&str=all", Report::read_menu),
 ];
 
+const BATTERY_COMMAND: &str = "3019";
+
 const DIAGNOSTICS: [(&str, &str); 7] = [
     ("3015", "File listing"),
     ("3016", "Camera mode"),
     ("3017", "Remaining storage capacity"),
-    ("3019", "Battery status"),
+    (BATTERY_COMMAND, "Battery status"),
     ("3022", "Hardware capabilities"),
     ("3024", "SD card status"),
     ("3030", "Video modes"),
 ];
+
+pub(super) fn log_battery_status(address: SocketAddrV4) {
+    let agent = camera_agent(Duration::from_secs(10));
+    match read_command(&agent, address, BATTERY_COMMAND)
+        .and_then(|xml| diagnostic_value(&xml, BATTERY_COMMAND))
+    {
+        Ok(status) => log::info!("{status}"),
+        Err(error) => log::warn!("Battery status unavailable: {error:#}"),
+    }
+}
 
 pub fn dump(address: SocketAddrV4, output: &mut impl Write) -> Result<()> {
     let agent = camera_agent(Duration::from_secs(10));
@@ -335,7 +347,7 @@ fn diagnostic_value(xml: &str, id: &str) -> Result<String> {
     }
     match id {
         "3017" => return free_space(root),
-        "3019" => return battery_level(root),
+        BATTERY_COMMAND => return battery_level(root),
         _ => {}
     }
     // Field names, units, and the meaning of Status vary by command and firmware.
