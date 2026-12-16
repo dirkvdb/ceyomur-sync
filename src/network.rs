@@ -2,9 +2,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
+use nmrs::models::SettingsSummary;
 use nmrs::{
-    ActiveConnection, ConnectByUuidConfig, ConnectionError, DeviceState, NetworkManager,
-    SettingsPatch, WifiDevice, WifiSecurity,
+    AccessPoint, ActiveConnection, ConnectByUuidConfig, ConnectionError, DeviceState,
+    NetworkManager, SettingsPatch, WifiDevice, WifiSecurity,
 };
 use tokio::runtime::Runtime;
 
@@ -22,40 +23,35 @@ pub fn parse_mac(value: &str) -> Result<String, String> {
         .join(":"))
 }
 
-/// Join the camera's Wi-Fi, waking it over Bluetooth, and run `sync` on it.
+/// Join the camera's Wi-Fi, waking it over Bluetooth if needed, and run `sync` on it.
 /// A hotspot this woke is turned off afterwards with `turn_off`.
 pub fn on_camera_wifi(
     interface: Option<&str>,
-    mac: &str,
+    bluetooth_mac: impl FnOnce() -> Result<String>,
     gpio3: bool,
     sync: impl FnOnce() -> Result<()>,
     turn_off: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let wifi = Wifi::new(interface)?;
     let interface = &wifi.interface;
-    if wifi.connected_to_camera()? {
+    let device = wifi
+        .runtime
+        .block_on(wifi.nm.wifi_device_by_interface(interface))?;
+    if is_on_camera_wifi(&device) {
         return sync();
     }
 
     let previous = wifi.active_profile()?;
-    log::info!("Waking camera at {mac} over Bluetooth");
-    let (link, details) =
-        retry(|| bluetooth::wake(mac, gpio3)).context("waking camera over Bluetooth")?;
-    let ssid = &details.ssid;
-
     let result = (|| {
-        log::info!("Waiting for camera Wi-Fi {ssid} on {interface}");
-        wifi.join(ssid, &details.password)
-            .context("joining camera Wi-Fi")?;
-        log::info!("Connected to camera Wi-Fi {ssid:?} on {interface}");
+        let link = wifi.connect_camera(&device, bluetooth_mac, gpio3)?;
         wifi.disable_autoconnect()?;
+        // Keep the link alive during sync in case the hotspot depends on it.
         let synced = sync();
-        turn_off_camera_wifi(&link, turn_off);
+        if let Some(link) = link {
+            turn_off_camera_wifi(&link, turn_off);
+        }
         synced
     })();
-    // Hold the Bluetooth link for the whole sync: it is unknown whether the
-    // camera keeps its hotspot up once the link drops.
-    drop(link);
 
     let restored = wifi
         .restore(previous.as_deref())
@@ -81,7 +77,7 @@ fn turn_off_camera_wifi(link: &bluetooth::Link, turn_off: impl FnOnce() -> Resul
     }
 }
 
-const CAMERA_SSID_PREFIX: &str = "CEYOMUR";
+const CAMERA_SSID_PREFIX: &str = "CEYOMUR-";
 
 fn is_camera_ssid(ssid: &str) -> bool {
     ssid.get(..CAMERA_SSID_PREFIX.len())
@@ -156,13 +152,102 @@ impl Wifi {
         })
     }
 
-    /// Whether the interface is already on a camera's hotspot, so there is
-    /// nothing to wake or join.
-    fn connected_to_camera(&self) -> Result<bool> {
-        let device = self
+    fn connect_camera(
+        &self,
+        device: &WifiDevice,
+        bluetooth_mac: impl FnOnce() -> Result<String>,
+        gpio3: bool,
+    ) -> Result<Option<bluetooth::Link>> {
+        let interface = &self.interface;
+        if let Some(hotspot) = self.find_camera_hotspot(device)? {
+            let ssid = &hotspot.ssid;
+            log::info!("Joining existing camera Wi-Fi {ssid:?} on {interface}");
+            self.join_existing(&hotspot)?;
+            log::info!("Connected to camera Wi-Fi {ssid:?} on {interface}");
+            return Ok(None);
+        }
+
+        let mac = bluetooth_mac()?;
+        log::info!("Waking camera at {mac} over Bluetooth");
+        let (link, details) =
+            retry(|| bluetooth::wake(&mac, gpio3)).context("waking camera over Bluetooth")?;
+        let ssid = &details.ssid;
+        log::info!("Waiting for camera Wi-Fi {ssid} on {interface}");
+        self.join(ssid, &details.password)
+            .context("joining camera Wi-Fi")?;
+        log::info!("Connected to camera Wi-Fi {ssid:?} on {interface}");
+        Ok(Some(link))
+    }
+
+    fn find_camera_hotspot(&self, device: &WifiDevice) -> Result<Option<AccessPoint>> {
+        let interface = Some(self.interface.as_str());
+        let last_scan = self.wait_for_scan(device, interface)?;
+        let access_points = self
             .runtime
-            .block_on(self.nm.wifi_device_by_interface(&self.interface))?;
-        Ok(is_on_camera_wifi(&device))
+            .block_on(self.nm.list_access_points(interface))
+            .context("listing visible Wi-Fi access points")?;
+        Ok(access_points
+            .into_iter()
+            .filter(|ap| is_camera_ssid(&ap.ssid))
+            .filter(|ap| last_scan.is_none_or(|scan| ap.last_seen_secs > Some(scan / 1000)))
+            .max_by(|a, b| {
+                a.strength
+                    .cmp(&b.strength)
+                    .then_with(|| a.ssid.cmp(&b.ssid))
+            }))
+    }
+
+    /// Return the previous scan timestamp if a fresh scan completed. NetworkManager
+    /// can retain access points that weren't seen in the latest scan.
+    fn wait_for_scan(&self, device: &WifiDevice, interface: Option<&str>) -> Result<Option<i64>> {
+        let proxy = self.runtime.block_on(async {
+            zbus::proxy::Builder::<zbus::Proxy<'_>>::new(self.nm.dbus_connection())
+                .destination("org.freedesktop.NetworkManager")?
+                .path(device.path.as_str())?
+                .interface("org.freedesktop.NetworkManager.Device.Wireless")?
+                .cache_properties(zbus::proxy::CacheProperties::No)
+                .build()
+                .await
+        })?;
+        let previous = self
+            .runtime
+            .block_on(proxy.get_property::<i64>("LastScan"))?;
+        // A scan already in progress can complete even if the request was refused.
+        let _ = self.runtime.block_on(self.nm.scan_networks(interface));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let current = self
+                .runtime
+                .block_on(proxy.get_property::<i64>("LastScan"))?;
+            if current > previous {
+                return Ok(Some(previous));
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        Ok(None)
+    }
+
+    fn join_existing(&self, hotspot: &AccessPoint) -> Result<()> {
+        let ssid = &hotspot.ssid;
+        self.runtime
+            .block_on(async {
+                let profiles = self.nm.list_saved_connections().await?;
+                let saved = profiles.iter().find(|profile| {
+                    matches!(&profile.summary, SettingsSummary::Wifi { ssid: saved, .. } if saved == ssid)
+                        && profile.interface_name.as_deref().is_none_or(|name| name == self.interface)
+                });
+                if let Some(profile) = saved {
+                    let config = ConnectByUuidConfig::default().with_interface(&self.interface);
+                    return self.nm.connect_by_uuid(&profile.uuid, config).await;
+                }
+                let security = if hotspot.security.is_open() {
+                    WifiSecurity::Open
+                } else {
+                    WifiSecurity::WpaPsk { psk: "12345678".to_owned() }
+                };
+                self.nm.connect(ssid, Some(&self.interface), security).await
+            })
+            .with_context(|| format!("joining existing camera Wi-Fi {ssid:?}; check its saved NetworkManager credentials"))
     }
 
     /// UUID of the profile currently active on the interface, if any.
@@ -285,14 +370,16 @@ mod tests {
 
     #[test]
     fn camera_ssid_prefix_matches_regardless_of_case() {
-        for ssid in ["ceyomur", "CEYOMUR-a05e6ce6c32c", "cEyOmUr-123"] {
+        for ssid in ["CEYOMUR-", "CEYOMUR-a05e6ce6c32c", "cEyOmUr-123"] {
             assert!(is_camera_ssid(ssid), "did not match {ssid:?}");
         }
     }
 
     #[test]
     fn camera_ssid_prefix_must_be_at_the_start() {
-        assert!(!is_camera_ssid("other-CEYOMUR"));
+        assert!(!is_camera_ssid("other-CEYOMUR-123"));
+        assert!(!is_camera_ssid("CEYOMUR"));
+        assert!(!is_camera_ssid("CEYOMOUR-123"));
     }
 
     #[test]

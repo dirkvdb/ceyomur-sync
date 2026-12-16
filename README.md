@@ -60,7 +60,10 @@ ceyomur-sync action format            # erase the SD card (asks first; --yes ski
 
 Auto-detection prefers a NetworkManager Wi-Fi interface already connected to the camera, then any connected Wi-Fi interface, then an available disconnected one. Ties are settled by interface name.
 
-Each command wakes the camera's hotspot over Bluetooth and turns it off again when done.
+Camera commands use an existing `CEYOMUR-` hotspot without Bluetooth. If they
+need to join it, they use its saved NetworkManager profile or try the factory
+password. When no hotspot is visible, they wake the camera over Bluetooth and
+turn its hotspot off again when done.
 
 ## Shell completions
 

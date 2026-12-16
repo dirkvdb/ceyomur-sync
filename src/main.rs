@@ -61,16 +61,16 @@ struct WakeArgs {
 
 impl CameraArgs {
     fn on_wifi(self, action: impl FnOnce(SocketAddrV4) -> Result<()>) -> Result<()> {
-        let bluetooth = match self.bluetooth {
-            Some(mac) => mac,
+        let bluetooth = || match self.bluetooth {
+            Some(mac) => Ok(mac),
             None => Config::load()?.bluetooth_mac.context(
                 "no camera Bluetooth MAC configured; run `just setup` near the camera \
                  or pass --bluetooth",
-            )?,
+            ),
         };
         network::on_camera_wifi(
             self.interface.as_deref(),
-            &bluetooth,
+            bluetooth,
             !self.wake.no_gpio3,
             || action(self.address),
             || camera::turn_off_wifi(self.address),
