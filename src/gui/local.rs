@@ -34,13 +34,32 @@ fn media(path: &Path) -> bool {
     let extension = path.extension().unwrap_or_default().to_string_lossy();
     matches!(
         extension.to_ascii_lowercase().as_str(),
-        "jpg" | "jpeg" | "mp4" | "mov" | "avi"
-    )
+        "jpg" | "jpeg" | "avi"
+    ) || playable(path)
+}
+
+// video-core supports the MP4 family, but not AVI.
+pub(super) fn playable(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["mp4", "mov", "m4v"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_playable_movies_from_other_gallery_files() {
+        for name in ["clip.MP4", "clip.Mov", "clip.m4v"] {
+            assert!(media(Path::new(name)) && playable(Path::new(name)));
+        }
+        for name in ["still.jpg", "clip.avi", "clip.mp4.tmp", "clip"] {
+            assert!(!playable(Path::new(name)));
+        }
+    }
 
     #[test]
     fn scans_only_regular_media_under_dcim() {

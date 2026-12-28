@@ -12,6 +12,9 @@
     # Video player for the camera's live view.
     pkgs.mpv
     # Native build dependencies for the optional desktop explorer.
+    pkgs.alsa-lib
+    pkgs.ffmpeg
+    pkgs.nasm
     pkgs.pkg-config
     pkgs.fontconfig
     pkgs.libxcb

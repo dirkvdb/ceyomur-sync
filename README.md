@@ -31,13 +31,15 @@ Or try it without installing: `nix run github:dirkvdb/ceyomur-sync -- --help`.
 
 ## Desktop explorer (optional)
 
-Build with a recent Rust toolchain (tested with 1.101), the Linux GPUI build dependencies (pkg-config, fontconfig, libxkbcommon, XCB and Wayland development libraries), and a Vulkan-capable display. Have FFmpeg with the `fd` protocol and mpv on your PATH.
+Build with a recent Rust toolchain (tested with 1.101), the Linux desktop build dependencies (pkg-config, fontconfig, libxkbcommon, XCB, Wayland and ALSA development libraries, plus NASM on x86-64), and a Vulkan-capable display. Have FFmpeg with the `fd` protocol and mpv on your PATH.
 
 ```sh
 cargo run --locked --features gui -- gui ./recordings
 ```
 
-By default the GPUI Kit 1.1 window opens the local `DCIM` library without connecting to the camera. **Change folder** chooses a different destination for this session. Click a saved recording to reveal it in your file manager.
+By default the GPUI Kit 1.1 window opens the local `DCIM` library without connecting to the camera. **Change folder** chooses a different destination for this session. Use **Show in folder** to reveal a saved recording in your file manager.
+
+- Choose **Play…** on a saved MP4, M4V or MOV in either gallery to watch it in the explorer. Pause, replay, skip five seconds in either direction or mute audio. Press Escape to close the player. Sync camera-only videos first. AVI files are listed but need an external player.
 
 - The **CY95** title-bar menu contains **Set up camera**, **Set clock**, **Livestream** and **Camera settings**. Hover over the dot beside it for the camera Wi-Fi session status. It returns to idle when the session ends, even if the gallery still shows camera files.
 - **Set up camera** saves the nearby camera's Bluetooth address. **Scan camera** reads the SD card and requests previews for the displayed page. Each page opens a new session and may temporarily switch Wi-Fi.
@@ -47,6 +49,8 @@ By default the GPUI Kit 1.1 window opens the local `DCIM` library without connec
 - Under **Connections**, enable **Connect on startup** to run **Scan camera** instead of opening local files on the next launch. This temporarily joins camera Wi-Fi and restores the previous network afterward. It does not sync recordings. If the camera is unavailable, choose **Local files** or retry with **Scan camera**.
 - **Camera settings** reads the camera's menu over Wi-Fi. Choose supported options, then **Save changes** to apply them. The app checks for stale values and reads changes back before requesting a save. **Close** discards unsaved edits. A failed operation may have already changed a running camera setting; reload before retrying.
 - **Activity** shows the last operation's details. Missing previews do not prevent syncing.
+
+The desktop uses [gpui-video 0.1.1](https://docs.rs/gpui-video/0.1.1/gpui_video/), vendored with GPUI 0.3 compatibility changes. Include its [NOTICE](vendor/gpui-video/NOTICE) and [license](vendor/gpui-video/LICENSE) when distributing the desktop build.
 
 The normal build remains CLI-only. The `gui` subcommand accepts the same destination, environment variables and camera flags as sync.
 

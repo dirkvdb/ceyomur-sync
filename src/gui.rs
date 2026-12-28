@@ -4,6 +4,7 @@ mod appearance;
 mod bundled_themes;
 mod explorer;
 mod local;
+mod playback;
 mod preferences;
 mod settings_dialog;
 mod worker;

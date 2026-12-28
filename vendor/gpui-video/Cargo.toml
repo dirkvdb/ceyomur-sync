@@ -1,0 +1,23 @@
+# Vendored from crates.io gpui-video 0.1.1. Use Kit's GPUI re-export
+# instead of GPUI 0.2.2; omit upstream examples and dev dependencies.
+[package]
+name = "gpui-video"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+repository = "https://github.com/mavun17/gpui-native-video-player"
+publish = false
+
+[features]
+default = ["native", "http", "audio-output", "ffmpeg-cli"]
+audio-output = ["video-core/audio-output"]
+ffmpeg-cli = ["video-core/ffmpeg-cli"]
+http = ["video-core/http"]
+native = ["video-core/native"]
+native-aac = ["video-core/native-aac"]
+
+[dependencies]
+gpui = { package = "gpui-kit", version = "~1.1.0" }
+image = { version = "0.25.1", default-features = false }
+video-core = { version = "0.1.1", default-features = false }

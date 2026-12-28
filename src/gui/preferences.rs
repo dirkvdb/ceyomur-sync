@@ -166,14 +166,14 @@ async fn settings_keep_navigation_visible_while_scrolling_themes(
         window.click("settings-connections", cx);
         assert!(view.read(cx).page == Page::Connections);
         assert_eq!(window.find("autoconnect").checked(), Some(false));
-        assert_sidebar_alignment(window, cx);
+        assert_settings_alignment(window, cx);
         window.press("escape", cx);
     })
     .unwrap();
 }
 
 #[cfg(all(test, feature = "gui-test"))]
-fn assert_sidebar_alignment(window: &mut Window, cx: &mut App) {
+fn assert_settings_alignment(window: &mut Window, cx: &mut App) {
     use gpui_kit::{px, test::TestWindowExt};
     let rows = [
         "settings-connections",
@@ -185,6 +185,11 @@ fn assert_sidebar_alignment(window: &mut Window, cx: &mut App) {
         window.render_frame(cx);
         for selected in rows {
             window.click(selected, cx);
+            if selected == "settings-connections" {
+                let panel = window.find("preferences-panel").bounds();
+                let switch = window.find("autoconnect").bounds();
+                assert_eq!(switch.right(), panel.right() - window.rem_size());
+            }
             let inset = window.rem_size() * 0.5;
             let left = window.find("settings-connections").bounds().left();
             for id in rows {
@@ -349,6 +354,8 @@ impl Dashboard {
             .child(self.navigation(view, cx))
             .child(
                 v_flex()
+                    .id("preferences-panel")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
@@ -396,12 +403,27 @@ impl Dashboard {
                     );
                 });
             });
-        v_flex().gap_6()
-            .child(v_flex().gap_1().child(heading("CY95")).child(self.camera.clone()))
-            .child(h_flex().items_start().gap_4()
-                .child(v_flex().flex_1().gap_1().child(heading("Connect on startup"))
-                    .child(div().text_color(cx.theme().muted_foreground)
-                        .child("Temporarily switch Wi-Fi to scan the camera instead of opening local files. Recordings won’t be downloaded.")))
-                .child(autoconnect))
+        let startup = v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(heading("Connect on startup").flex_1().min_w_0())
+                    .child(autoconnect),
+            )
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Temporarily switch Wi-Fi to scan the camera instead of opening local files. Recordings won’t be downloaded."),
+            );
+        v_flex()
+            .gap_6()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(heading("CY95"))
+                    .child(self.camera.clone()),
+            )
+            .child(startup)
     }
 }

@@ -1,4 +1,4 @@
-use super::{Action, Dashboard, Entry, activity::Connection};
+use super::{Action, Dashboard, Entry, activity::Connection, local, playback};
 use crate::camera::gallery::{PAGE_SIZE, State};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::{
@@ -236,7 +236,7 @@ impl Dashboard {
                     .children(self.library.entries.chunks(4).map(|files| {
                         h_flex()
                             .items_start()
-                            .children(files.iter().map(|file| tile(file, cx)))
+                            .children(files.iter().map(|file| tile(file, self.activity.busy, cx)))
                     })),
             )
     }
@@ -314,7 +314,7 @@ fn command_icon(action: Action) -> Option<IconName> {
     })
 }
 
-fn tile(file: &Entry, cx: &App) -> impl IntoElement + use<> {
+fn tile(file: &Entry, busy: bool, cx: &App) -> impl IntoElement + use<> {
     let (tag, label) = match file.state {
         State::Local => (Tag::secondary(), "Saved locally"),
         State::Remote => (Tag::secondary(), "Camera only"),
@@ -345,19 +345,36 @@ fn tile(file: &Entry, cx: &App) -> impl IntoElement + use<> {
                             ),
                     )
                     .when(file.state == State::Local, |tile| {
-                        let path = file.destination.clone();
-                        tile.child(
-                            Button::new(format!("reveal-{}", file.name))
-                                .small()
-                                .ghost()
-                                .icon(IconName::FolderOpen)
-                                .label("Show in folder")
-                                .accessibility_label(format!("Show {} in folder", file.name))
-                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                        )
+                        tile.child(local_actions(file, busy))
                     }),
             ),
     )
+}
+
+fn local_actions(file: &Entry, busy: bool) -> impl IntoElement + use<> {
+    let path = file.destination.clone();
+    let reveal = Button::new(format!("reveal-{}", path.display()))
+        .small()
+        .ghost()
+        .icon(IconName::FolderOpen)
+        .accessibility_label(format!("Show {} in folder", file.name))
+        .on_click(move |_, _, cx| cx.reveal_path(&path));
+    let row = h_flex().gap_2();
+    if !local::playable(&file.destination) {
+        return row.child(reveal.label("Show in folder").flex_1());
+    }
+    let path = file.destination.clone();
+    row.child(
+        Button::new(format!("play-{}", path.display()))
+            .small()
+            .flex_1()
+            .icon(IconName::Play)
+            .label("Play…")
+            .accessibility_label(format!("Play {}", file.name))
+            .disabled(busy)
+            .on_click(move |_, window, cx| playback::open(&path, window, cx)),
+    )
+    .child(reveal.tooltip("Show in folder"))
 }
 
 fn preview(file: &Entry, cx: &App) -> impl IntoElement + use<> {
@@ -380,6 +397,73 @@ fn preview(file: &Entry, cx: &App) -> impl IntoElement + use<> {
             ),
             None => preview.child("Preview unavailable"),
         })
+}
+
+#[cfg(all(test, feature = "gui-test"))]
+#[gpui_kit::test]
+async fn only_saved_movies_open_playback_and_escape_dismisses_errors(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::Args;
+    use clap::Parser;
+    use gpui_kit::{component::WindowExt, test::TestWindowExt};
+
+    let folder = tempfile::tempdir().unwrap();
+    let entries = [
+        ("missing.MP4", State::Local),
+        ("photo.jpg", State::Local),
+        ("remote.mp4", State::Remote),
+        ("conflict.mov", State::Conflict),
+    ]
+    .map(|(name, state)| Entry {
+        name: name.into(),
+        destination: folder.path().join(name),
+        thumbnail: None,
+        state,
+        size: None,
+    });
+    let play = |name| format!("play-{}", folder.path().join(name).display());
+    cx.update(gpui_kit::init);
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Dashboard {
+                    args: Args::parse_from(["test"]),
+                    activity: Default::default(),
+                    events: async_channel::unbounded().0,
+                    camera: "Test camera".into(),
+                    preferences: Default::default(),
+                    page: Default::default(),
+                    preference_error: None,
+                    library: super::Library {
+                        total: entries.len(),
+                        entries: entries.into(),
+                        ..Default::default()
+                    },
+                    settings: Vec::new(),
+                    history: false,
+                })
+            })
+        })
+        .await
+        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        for name in ["photo.jpg", "remote.mp4", "conflict.mov"] {
+            assert!(window.try_find(play(name)).is_none());
+        }
+        window.click(play("missing.MP4"), cx);
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("playback-error").visible());
+        window.press("escape", cx);
+        assert!(!window.has_active_dialog(cx));
+    })
+    .unwrap();
 }
 
 fn format_size(bytes: u64) -> String {

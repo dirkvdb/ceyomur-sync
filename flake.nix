@@ -32,6 +32,7 @@
               ./Cargo.toml
               ./Cargo.lock
               ./src
+              ./vendor/gpui-video
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
