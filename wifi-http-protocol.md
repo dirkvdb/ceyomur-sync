@@ -119,6 +119,14 @@ A `LIST` of `File` elements; an optional `Status` is `0`:
 example `http://192.168.8.120/DCIM/MOVIE/<NAME>`. Without `FPATH`, files are
 in `/DCIM/MOVIE/`.
 
+### Playback thumbnails (`4001`)
+
+Wildlife Cam (`com.jght.jgcam`, 1.1.3, build 26062503) constructs a preview URL in
+`PlaybackActivity` by appending `?custom=1&cmd=4001` to the recording URL, **not**
+the camera root. For example, `GET /DCIM/MOVIE/0001.MP4?custom=1&cmd=4001`.
+JPEG names containing `A.JPG` use the image URL without the query. These are
+client-side observations; response support may differ by camera firmware.
+
 ### Free space (`3017`) and battery (`3019`)
 
 `Value` holds the reading:

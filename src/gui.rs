@@ -1,0 +1,352 @@
+//! Desktop UI. Only the worker touches Bluetooth, NetworkManager or HTTP.
+mod activity;
+mod explorer;
+mod local;
+mod worker;
+
+use crate::camera::{
+    gallery::{Entry, PAGE_SIZE},
+    settings::Setting,
+};
+use crate::{Args, Config};
+use activity::Activity;
+use anyhow::{Result, ensure};
+use async_channel::Sender;
+use gpui_kit::{
+    App, Bounds, Context, FontWeight, PathPromptOptions, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
+};
+
+const MINT: u32 = 0x98e7be;
+const MUTED: u32 = 0xa2b4b1;
+const INK: u32 = 0x101c1d;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Sync,
+    Setup,
+    Clock,
+    Live,
+    Scan,
+    Local,
+    Settings,
+    Save,
+    Browse,
+    Previous,
+    Next,
+    Cancel,
+    History,
+}
+
+impl Action {
+    fn navigation_label(self) -> &'static str {
+        match self {
+            Self::Browse => "Change folder",
+            Self::Previous => "Previous",
+            Self::Next => "Next",
+            Self::Cancel => "Close",
+            Self::History => "Activity",
+            _ => unreachable!("not a navigation control"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sync => "Sync all",
+            Self::Setup => "Set up camera",
+            Self::Clock => "Set clock",
+            Self::Live => "Livestream",
+            Self::Scan => "Scan camera",
+            Self::Local => "Local files",
+            Self::Settings => "Settings",
+            Self::Save => "Save changes",
+            _ => self.navigation_label(),
+        }
+    }
+}
+
+enum Event {
+    Message(String),
+    File(Entry),
+    Listed(usize, tempfile::TempDir),
+    Settings(Vec<Setting>),
+    Done(Result<String, String>),
+}
+
+struct CameraLog(Sender<Event>);
+impl log::Log for CameraLog {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("ceyomur_sync") && metadata.level() <= log::Level::Info
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            let _ = self.0.try_send(Event::Message(record.args().to_string()));
+        }
+    }
+    fn flush(&self) {}
+}
+
+#[derive(Default)]
+struct Library {
+    entries: Vec<Entry>,
+    page: usize,
+    total: usize,
+    local: bool,
+    cache: Option<tempfile::TempDir>,
+}
+
+struct Dashboard {
+    args: Args,
+    activity: Activity,
+    events: Sender<Event>,
+    camera: String,
+    library: Library,
+    settings: Vec<Setting>,
+    history: bool,
+}
+
+fn camera_label(args: &Args) -> String {
+    if let Some(mac) = &args.camera.bluetooth {
+        return format!("Override: {mac}");
+    }
+    match Config::load() {
+        Ok(Config {
+            bluetooth_mac: Some(mac),
+        }) => format!("Saved: {mac}"),
+        Ok(_) => "No saved camera".into(),
+        Err(error) => format!("Configuration error: {error:#}"),
+    }
+}
+
+impl Dashboard {
+    fn listen(receiver: async_channel::Receiver<Event>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = receiver.recv().await {
+                let update = this.update(cx, |view, cx| {
+                    view.receive(event);
+                    cx.notify();
+                });
+                if update.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn receive(&mut self, event: Event) {
+        match event {
+            Event::File(entry) => self.library.entries.push(entry),
+            Event::Listed(count, cache) => {
+                self.library.total = count;
+                self.library.cache = Some(cache);
+            }
+            Event::Settings(values) => self.settings = values,
+            Event::Message(line) => self.activity.push(line),
+            Event::Done(result) => {
+                if result.is_err() && self.library.cache.is_none() {
+                    self.library.entries.clear();
+                }
+                self.activity.finish(result);
+                self.camera = camera_label(&self.args);
+            }
+        }
+    }
+
+    fn start(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.activity.busy {
+            return;
+        }
+        cx.notify();
+        match action {
+            Action::Browse => self.browse(cx),
+            Action::History => self.history = true,
+            Action::Cancel => {
+                self.settings.clear();
+                self.history = false;
+            }
+            Action::Previous | Action::Next => {
+                let page = if action == Action::Previous {
+                    self.library.page.saturating_sub(1)
+                } else {
+                    self.library.page + 1
+                };
+                let source = if self.library.local {
+                    Action::Local
+                } else {
+                    Action::Scan
+                };
+                self.run(source, page);
+            }
+            _ => self.run(action, 0),
+        }
+    }
+
+    fn run(&mut self, action: Action, page: usize) {
+        if !self.activity.begin(action.label()) {
+            return;
+        }
+        if matches!(
+            action,
+            Action::Local | Action::Scan | Action::Sync | Action::Setup
+        ) {
+            self.library = Library {
+                page,
+                local: action == Action::Local,
+                ..Default::default()
+            };
+        }
+        let job = worker::Job {
+            action,
+            page,
+            args: self.args.clone(),
+            settings: self.settings.clone(),
+            events: self.events.clone(),
+        };
+        if let Err(error) = job.spawn() {
+            self.activity.finish(Err(error.to_string()));
+        }
+    }
+
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let choice = picker.await;
+            let _ = this.update(cx, |view, cx| {
+                if view.activity.busy {
+                    return;
+                }
+                match choice {
+                    Ok(Ok(Some(mut paths))) => {
+                        if let Some(path) = paths.pop() {
+                            view.args.output = path;
+                            view.run(Action::Local, 0);
+                        }
+                    }
+                    Ok(Ok(None)) => return,
+                    Ok(Err(error)) => view
+                        .activity
+                        .finish(Err(format!("Folder picker: {error:#}"))),
+                    Err(_) => view
+                        .activity
+                        .finish(Err("Folder picker unavailable".into())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn button(&self, action: Action, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let primary = matches!(action, Action::Sync | Action::Save);
+        let disabled = self.activity.busy
+            || (action == Action::Save && self.settings.iter().all(|s| s.selected == s.original));
+        div()
+            .id(action.label())
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .bg(rgb(if primary { MINT } else { 0x263839 }))
+            .text_color(rgb(if primary { INK } else { 0xe7f0ee }))
+            .when(disabled, |button| button.opacity(0.45))
+            .when(!disabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(if primary { 0xbdf5d4 } else { 0x395052 })))
+                    .on_click(cx.listener(move |view, _, _, cx| view.start(action, cx)))
+            })
+            .child(action.label())
+    }
+}
+
+pub(super) fn open(args: Args) -> Result<()> {
+    ensure!(
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        "The desktop requires a Wayland or X11 display"
+    );
+    let (events, receiver) = async_channel::unbounded();
+    log::set_boxed_logger(Box::new(CameraLog(events.clone())))?;
+    log::set_max_level(log::LevelFilter::Info);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Ceyomur Sync".into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1080.), px(780.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(860.), px(560.))),
+                ..Default::default()
+            };
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                let view = cx.new(|cx: &mut Context<Dashboard>| {
+                    Dashboard::listen(receiver, cx);
+                    let mut view = Dashboard {
+                        camera: camera_label(&args),
+                        args,
+                        events,
+                        activity: Activity::default(),
+                        settings: Vec::new(),
+                        history: false,
+                        library: Library::default(),
+                    };
+                    view.run(Action::Local, 0);
+                    view
+                });
+                let weak = view.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    weak.upgrade()
+                        .is_none_or(|view| !view.read(cx).activity.busy)
+                });
+                view
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+    Ok(())
+}
+
+#[test]
+fn errors_clear_only_partial_listings() {
+    use clap::Parser;
+
+    let mut view = Dashboard {
+        args: Args::parse_from(["test", "--bluetooth", "00:11:22:33:44:55"]),
+        activity: Activity::default(),
+        events: async_channel::unbounded().0,
+        camera: String::new(),
+        library: Library::default(),
+        settings: Vec::new(),
+        history: false,
+    };
+    let entry = Entry {
+        name: "photo.jpg".into(),
+        destination: "photo.jpg".into(),
+        size: None,
+        thumbnail: None,
+        state: crate::camera::gallery::State::Remote,
+    };
+    view.receive(Event::File(entry.clone()));
+    view.receive(Event::Done(Err("scan failed".into())));
+    assert!(view.library.entries.is_empty());
+
+    view.receive(Event::File(entry.clone()));
+    view.receive(Event::Listed(1, tempfile::tempdir().unwrap()));
+    view.receive(Event::Done(Ok("scan complete".into())));
+    view.receive(Event::Done(Err("clock failed".into())));
+    assert_eq!(view.library.entries, [entry]);
+}

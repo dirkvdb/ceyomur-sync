@@ -1,6 +1,8 @@
 mod bluetooth;
 mod camera;
 mod config;
+#[cfg(feature = "gui")]
+mod gui;
 mod network;
 mod progress;
 
@@ -17,7 +19,7 @@ use clap_complete::Shell;
 use crate::config::Config;
 use crate::progress::Progress;
 
-#[derive(Parser)]
+#[derive(Clone, Parser)]
 #[command(version, about)]
 struct Args {
     /// Local directory for recordings.
@@ -32,7 +34,7 @@ struct Args {
     camera: CameraArgs,
 }
 
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 struct CameraArgs {
     /// Camera IPv4 address and HTTP port.
     #[arg(long, default_value = "192.168.8.120:80")]
@@ -51,7 +53,7 @@ struct CameraArgs {
     wake: WakeArgs,
 }
 
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 struct WakeArgs {
     /// Don't send GPIO3 when waking the camera over Bluetooth, to test whether
     /// the notification handshake alone starts its Wi-Fi.
@@ -114,7 +116,12 @@ fn parse_camera_name(name: &str) -> Result<String, String> {
 }
 
 fn cli() -> Command {
-    Args::command()
+    let command = Args::command();
+    #[cfg(feature = "gui")]
+    let command = command.subcommand(Args::augment_args(
+        Command::new("gui").about("Open the desktop camera dashboard"),
+    ));
+    command
         .subcommand_negates_reqs(true)
         .subcommand(WakeArgs::augment_args(
             Command::new("setup").about("Detect a nearby camera and report its Wi-Fi details"),
@@ -154,7 +161,7 @@ fn print_completions(args: &CompletionsArgs, output: &mut impl Write) {
     clap_complete::generate(args.shell, &mut cli(), env!("CARGO_BIN_NAME"), output);
 }
 
-fn setup(args: &WakeArgs) -> Result<()> {
+fn setup(args: &WakeArgs, mut output: impl Write) -> Result<()> {
     log::info!("Looking for a camera over Bluetooth");
     let (mac, link, details) = bluetooth::detect_and_wake(!args.no_gpio3)?;
     // Setup never joins the hotspot, so it cannot use the HTTP command the
@@ -163,17 +170,17 @@ fn setup(args: &WakeArgs) -> Result<()> {
     if let Err(error) = link.send_gpio2() {
         log::warn!("turning off camera Wi-Fi: {error:#}");
     }
-    println!("Bluetooth MAC: {mac}");
-    println!("Camera Wi-Fi SSID: {:?}", details.ssid);
-    println!("Camera Wi-Fi password: {:?}", details.password);
+    writeln!(output, "Bluetooth MAC: {mac}")?;
+    writeln!(output, "Camera Wi-Fi SSID: {:?}", details.ssid)?;
+    writeln!(output, "Camera Wi-Fi password: {:?}", details.password)?;
     if let Some(address) = details.address {
-        println!("Camera IP address: {address}");
+        writeln!(output, "Camera IP address: {address}")?;
     }
     let path = Config {
         bluetooth_mac: Some(mac),
     }
     .save()?;
-    println!("Saved the Bluetooth MAC to {}", path.display());
+    writeln!(output, "Saved the Bluetooth MAC to {}", path.display())?;
     Ok(())
 }
 
@@ -220,7 +227,7 @@ fn run(matches: &ArgMatches, progress: &Progress) -> Result<()> {
     match matches.subcommand() {
         Some(("setup", matches)) => {
             let args = WakeArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
-            setup(&args)
+            setup(&args, io::stdout())
         }
         Some((name @ ("info" | "syncdatetime" | "liveview"), matches)) => {
             run_on_camera(name, matches)
@@ -288,7 +295,13 @@ impl log::Log for ProgressLogger {
     }
 }
 
-fn main() -> Result<ExitCode, log::SetLoggerError> {
+fn main() -> Result<ExitCode> {
+    let matches = cli().get_matches();
+    #[cfg(feature = "gui")]
+    if let Some(gui) = matches.subcommand_matches("gui") {
+        gui::open(Args::from_arg_matches(gui)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let progress = Arc::new(Progress::new());
     let logger = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("ceyomur_sync=info"),
@@ -301,7 +314,7 @@ fn main() -> Result<ExitCode, log::SetLoggerError> {
     }))?;
     log::set_max_level(max_level);
 
-    Ok(match run(&cli().get_matches(), &progress) {
+    Ok(match run(&matches, &progress) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             log::error!("{error:#}");
@@ -313,6 +326,17 @@ fn main() -> Result<ExitCode, log::SetLoggerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn gui_accepts_sync_options() {
+        let matches = cli()
+            .try_get_matches_from(["ceyomur-sync", "gui", "photos", "--interface", "wlan0"])
+            .unwrap();
+        let args = Args::from_arg_matches(matches.subcommand_matches("gui").unwrap()).unwrap();
+        assert_eq!(args.output, PathBuf::from("photos"));
+        assert_eq!(args.camera.interface.as_deref(), Some("wlan0"));
+    }
 
     #[test]
     fn setup_parses_without_sync_arguments() {
