@@ -74,7 +74,7 @@ impl Preferences {
 
     pub(super) fn startup_action(&self) -> Action {
         if self.autoconnect {
-            Action::Scan
+            Action::Connect
         } else {
             Action::Local
         }
@@ -151,11 +151,8 @@ async fn settings_keep_navigation_visible_while_scrolling_themes(
         .unwrap();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let scan = window.find("scan-camera");
-        assert_eq!(scan.label(), Some("Scan camera"));
-        assert!(window.find("camera-menu").bounds().right() <= scan.bounds().left());
+        assert_connection_toggle(window, &view, cx);
         let dot = window.find("connection-indicator").bounds();
-        assert!(scan.bounds().right() <= dot.left());
         assert!(window.try_find("change-folder").is_none());
         assert!(window.try_find("destination-path").is_none());
         assert!(dot.right() <= window.find("app-settings").bounds().left());
@@ -183,6 +180,40 @@ async fn settings_keep_navigation_visible_while_scrolling_themes(
         window.press("escape", cx);
     })
     .unwrap();
+}
+
+#[cfg(all(test, feature = "gui-test"))]
+fn assert_connection_toggle(window: &mut Window, view: &gpui_kit::Entity<Dashboard>, cx: &mut App) {
+    use super::{Event, activity::Connection};
+    use gpui_kit::test::TestWindowExt;
+
+    let id = "camera-connection";
+    let connect = window.find(id);
+    assert_eq!(connect.label(), Some("Connect camera"));
+    assert!(window.find("camera-menu").bounds().right() <= connect.bounds().left());
+    assert!(connect.bounds().right() <= window.find("connection-indicator").bounds().left());
+
+    let (session, jobs) = async_channel::unbounded();
+    view.update(cx, |view, cx| {
+        view.activity.begin(Action::Connect.label());
+        view.receive(Event::Connection(Connection::Connected));
+        view.receive(Event::Session(session));
+        view.receive(Event::Done(Ok("Camera ready".into())));
+        cx.notify();
+    });
+    window.render_frame(cx);
+    assert_eq!(window.find(id).label(), Some("Disconnect camera"));
+    window.click(id, cx);
+    assert!(jobs.is_closed());
+    assert_eq!(window.find(id).disabled(), Some(true));
+    view.update(cx, |view, cx| {
+        view.receive(Event::Connection(Connection::Idle));
+        view.receive(Event::Done(Ok("Camera disconnected".into())));
+        cx.notify();
+    });
+    window.render_frame(cx);
+    assert_eq!(window.find(id).label(), Some("Connect camera"));
+    assert_ne!(window.find(id).disabled(), Some(true));
 }
 
 #[cfg(all(test, feature = "gui-test"))]
@@ -217,11 +248,11 @@ fn assert_settings_alignment(window: &mut Window, cx: &mut App) {
 }
 
 #[test]
-fn startup_scans_only_when_enabled() {
+fn startup_connects_only_when_enabled() {
     let mut preferences = Preferences::default();
     assert!(preferences.startup_action() == Action::Local);
     preferences.autoconnect = true;
-    assert!(preferences.startup_action() == Action::Scan);
+    assert!(preferences.startup_action() == Action::Connect);
 }
 
 impl Dashboard {
@@ -473,7 +504,7 @@ impl Dashboard {
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Temporarily switch Wi-Fi to scan the camera instead of opening local files. Recordings won’t be downloaded."),
+                    .child("Join camera Wi-Fi and preview recordings until you disconnect. Recordings won’t be downloaded."),
             );
         v_flex()
             .gap_6()

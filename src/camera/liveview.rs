@@ -9,7 +9,7 @@ use roxmltree::Document;
 
 use super::{camera_agent, field, read_command};
 
-const INFO_QUERY: &str = "3012";
+pub(super) const INFO_QUERY: &str = "3012";
 /// Where the vendor app opens the live view when the camera reports no URL.
 const DEFAULT_PORT: u16 = 8192;
 const PLAYER: &str = "mpv";
@@ -40,7 +40,7 @@ pub fn show(address: SocketAddrV4) -> Result<()> {
 
 /// The first URL among the camera's information strings, or the vendor app's
 /// default live view address.
-fn stream_url(xml: &str, address: SocketAddrV4) -> Result<String> {
+pub(super) fn stream_url(xml: &str, address: SocketAddrV4) -> Result<String> {
     let document = Document::parse(xml).context("parsing the camera information")?;
     let root = document.root_element();
     let status = field(root, "Status").unwrap_or("missing");

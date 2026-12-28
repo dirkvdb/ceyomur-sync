@@ -5,7 +5,7 @@ edition = "2024"
 description = "Download recordings from a Ceyomur CY95 trail camera"
 
 [features]
-gui = ["dep:gpui-kit", "dep:gpui-video", "dep:async-channel"]
+gui = ["dep:gpui-kit", "dep:gpui-video", "dep:async-channel", "dep:image", "dep:reqwest", "tokio/macros", "tokio/time"]
 gui-test = ["gui", "gpui-kit/test-support"]
 
 [dependencies]
@@ -17,11 +17,13 @@ anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = "4"
 env_logger = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 jiff = "1"
 kdam = { version = "0.6", features = ["rich"] }
 log = "0.4"
 nmrs = "3.5"
 percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, optional = true }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 tabled = { version = "0.22", default-features = false, features = ["std"] }

@@ -12,6 +12,9 @@ pub(super) enum Connection {
 #[derive(Default)]
 pub(super) struct Activity {
     pub connection: Connection,
+    pub session: Option<async_channel::Sender<super::worker::Job>>,
+    pub live: Option<async_channel::Receiver<image::Frame>>,
+    pub close_after_disconnect: bool,
     pub busy: bool,
     pub failed: bool,
     pub status: &'static str,
@@ -19,6 +22,13 @@ pub(super) struct Activity {
 }
 
 impl Activity {
+    pub fn set_connection(&mut self, state: Connection) {
+        self.connection = state;
+        if state == Connection::Idle {
+            self.session = None;
+        }
+    }
+
     pub fn begin(&mut self, label: &'static str) -> bool {
         if self.busy {
             return false;
@@ -37,9 +47,13 @@ impl Activity {
     }
 
     pub fn finish(&mut self, result: Result<String, String>) {
+        self.live = None;
         self.busy = false;
+        self.close_after_disconnect = false;
         self.failed = result.is_err();
-        self.connection = if self.failed && self.connection == Connection::Connecting {
+        self.connection = if self.session.is_some() {
+            Connection::Connected
+        } else if self.failed && self.connection == Connection::Connecting {
             Connection::Failed
         } else {
             Connection::Idle

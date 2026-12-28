@@ -1,6 +1,7 @@
 use super::{Action, Dashboard, Entry, activity::Connection, local, playback};
 use crate::camera::gallery::{PAGE_SIZE, State};
 use gpui_kit::TestSupportExt;
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
     ActiveTheme, Disableable, IconName, Sizable, TitleBar,
     button::{Button, ButtonVariants},
@@ -111,9 +112,14 @@ impl Dashboard {
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (action, icon) = if self.activity.connection == Connection::Connected {
+            (Action::Disconnect, AssetIcon::WifiOff)
+        } else {
+            (Action::Connect, AssetIcon::Wifi)
+        };
         TitleBar::new()
-            .on_close_window(cx.listener(|view, _, window, _| {
-                if !view.activity.busy {
+            .on_close_window(cx.listener(|view, _, window, cx| {
+                if view.request_close(cx) {
                     window.remove_window();
                 }
             }))
@@ -126,14 +132,14 @@ impl Dashboard {
                     .child(div().flex_1())
                     .child(self.camera_menu(cx))
                     .child(
-                        Button::new("scan-camera")
+                        Button::new("camera-connection")
                             .small()
                             .ghost()
-                            .icon(IconName::RefreshCw)
-                            .accessibility_label(Action::Scan.label())
-                            .tooltip(Action::Scan.label())
+                            .icon(icon)
+                            .accessibility_label(action.label())
+                            .tooltip(action.label())
                             .disabled(self.activity.busy)
-                            .on_click(cx.listener(|view, _, _, cx| view.start(Action::Scan, cx))),
+                            .on_click(cx.listener(move |view, _, _, cx| view.start(action, cx))),
                     )
                     .child(self.connection_indicator(cx))
                     .child(
@@ -154,6 +160,7 @@ impl Dashboard {
     fn camera_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
         let camera = self.camera.clone();
+        let connected = self.activity.session.is_some();
         Button::new("camera-menu")
             .small()
             .ghost()
@@ -165,11 +172,13 @@ impl Dashboard {
                 let mut menu = menu.label(camera.clone());
                 for action in [Action::Setup, Action::Clock, Action::Live, Action::Settings] {
                     let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(action.label()).on_click(
-                        move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| view.start(action, cx));
-                        },
-                    ));
+                    menu = menu.item(
+                        PopupMenuItem::new(action.label())
+                            .disabled(connected && action == Action::Setup)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| view.start(action, cx));
+                            }),
+                    );
                 }
                 menu
             })
@@ -253,25 +262,24 @@ impl Dashboard {
 
     fn empty(&self) -> Empty {
         let (heading, detail) = if self.activity.busy {
-            (
-                "Working…",
-                "Keep this window open. Close mpv to end the livestream.",
-            )
+            ("Working…", "Keep this window open.")
         } else if self.activity.failed {
             (
                 "Could not load recordings",
                 "Open Activity for details, then try again.",
             )
+        } else if self.library.local && self.activity.session.is_some() {
+            (
+                "No local recordings yet",
+                "Use Sync all to download recordings from the camera.",
+            )
         } else if self.library.local {
             (
                 "No local recordings yet",
-                "Set up a nearby camera, then use the refresh button next to CY95 to preview its files.",
+                "Set up a nearby camera, then use the Wi-Fi button next to CY95 to connect.",
             )
         } else {
-            (
-                "No files shown",
-                "Use the refresh button next to CY95 to scan the SD card again.",
-            )
+            ("No files shown", "The camera reported no recordings.")
         };
         Empty::new().header(
             EmptyHeader::new()

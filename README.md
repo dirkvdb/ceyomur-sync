@@ -31,7 +31,7 @@ Or try it without installing: `nix run github:dirkvdb/ceyomur-sync -- --help`.
 
 ## Desktop explorer (optional)
 
-Build with a recent Rust toolchain (tested with 1.101), the Linux desktop build dependencies (pkg-config, fontconfig, libxkbcommon, XCB, Wayland and ALSA development libraries, plus NASM on x86-64), and a Vulkan-capable display. Have FFmpeg with the `fd` protocol and mpv on your PATH.
+Build with a recent Rust toolchain (tested with 1.101), the Linux desktop build dependencies (pkg-config, fontconfig, libxkbcommon, XCB, Wayland and ALSA development libraries, plus NASM on x86-64), and a Vulkan-capable display. Have FFmpeg with the `fd` protocol on your PATH. Only the CLI `liveview` command needs mpv.
 
 ```sh
 cargo run --locked --features gui -- gui
@@ -42,11 +42,12 @@ By default the GPUI Kit 1.1 window opens the local `DCIM` library without connec
 - Choose **Play…** on a saved MP4, M4V or MOV in either gallery to watch it in the explorer. Pause, replay, skip five seconds in either direction or mute audio. Press Escape to close the player. Sync camera-only videos first. AVI files are listed but need an external player.
 
 - The **CY95** title-bar menu contains **Set up camera**, **Set clock**, **Livestream** and **Camera settings**. Hover over the dot beside it for the camera Wi-Fi session status. It returns to idle when the session ends, even if the gallery still shows camera files.
-- **Set up camera** saves the nearby camera's Bluetooth address. The refresh button next to **CY95** (**Scan camera**) reads the SD card and requests previews for the displayed page. Each page opens a new session and may temporarily switch Wi-Fi.
+- **Set up camera** saves the nearby camera's Bluetooth address. The Wi-Fi button next to **CY95** (**Connect camera**) opens the SD card and keeps the connection open for browsing, syncing and camera controls. Choose **Disconnect camera** in the same spot or close the window to end the session and restore the previous Wi-Fi network. The button is disabled during operations.
 - **Saved locally** means the expected file exists and matches the reported size, if available. **Camera only** means the file is absent. **Local conflict** means the destination is inaccessible, not a regular file, or has the wrong size. **Sync all** runs the existing non-overwriting download across the entire card, not just this page.
-- **Livestream** opens mpv. Close the player to restore the previous network. **Set clock** uses the computer's local date and time.
+- **Livestream** shows the camera’s live MJPEG feed in the explorer. Press Escape or close the preview to stop streaming. If you used **Connect camera**, the session stays open. Otherwise the app restores the previous Wi-Fi network.
+- **Set clock** uses the computer's local date and time.
 - Open **Settings** with the gear in the title bar. In **Appearance**, select a preview card for each light and dark theme. Choose **Follow system** to switch between them with the desktop, or select **Light** or **Dark** to stay in one mode.
-- Under **Connections**, enable **Connect on startup** to run **Scan camera** instead of opening local files on the next launch. This temporarily joins camera Wi-Fi and restores the previous network afterward. It does not sync recordings. If the camera is unavailable, choose **Local files** or retry with **Scan camera**.
+- Under **Connections**, enable **Connect on startup** to connect to the camera instead of opening local files on the next launch. This keeps camera Wi-Fi active until you disconnect and does not sync recordings. If the camera is unavailable, choose **Local files** or retry with **Connect camera**.
 - **Camera settings** reads the camera's menu over Wi-Fi. Choose supported options, then **Save changes** to apply them. The app checks for stale values and reads changes back before requesting a save. **Close** discards unsaved edits. A failed operation may have already changed a running camera setting; reload before retrying.
 - **Activity** shows the last operation's details. Missing previews do not prevent syncing.
 

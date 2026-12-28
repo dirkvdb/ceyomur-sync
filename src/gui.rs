@@ -3,6 +3,7 @@ mod activity;
 mod appearance;
 mod bundled_themes;
 mod explorer;
+mod liveview;
 mod local;
 mod playback;
 mod preferences;
@@ -26,6 +27,8 @@ enum Action {
     Setup,
     Clock,
     Live,
+    Connect,
+    Disconnect,
     Scan,
     Local,
     Settings,
@@ -41,6 +44,8 @@ impl Action {
     fn navigation_label(self) -> &'static str {
         match self {
             Self::Browse => "Change folder…",
+            Self::Local => "Local files",
+            Self::Scan => "Load camera page",
             Self::Previous => "Previous",
             Self::Next => "Next",
             Self::Cancel => "Close",
@@ -55,8 +60,8 @@ impl Action {
             Self::Setup => "Set up camera",
             Self::Clock => "Set clock",
             Self::Live => "Livestream",
-            Self::Scan => "Scan camera",
-            Self::Local => "Local files",
+            Self::Connect => "Connect camera",
+            Self::Disconnect => "Disconnect camera",
             Self::Settings => "Camera settings…",
             Self::Save => "Save changes",
             _ => self.navigation_label(),
@@ -66,6 +71,8 @@ impl Action {
 
 enum Event {
     Connection(activity::Connection),
+    Session(Sender<worker::Job>),
+    Live(async_channel::Receiver<image::Frame>),
     Message(String),
     File(Entry),
     Listed(usize, tempfile::TempDir),
@@ -127,17 +134,7 @@ impl Dashboard {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = receiver.recv().await {
                 let Some(view) = this.upgrade() else { break };
-                let update = cx.update(|window, cx| {
-                    let open_settings =
-                        matches!(&event, Event::Settings(_)) && view.read(cx).settings.is_empty();
-                    view.update(cx, |view, cx| {
-                        view.receive(event);
-                        cx.notify();
-                    });
-                    if open_settings {
-                        Self::open_settings_dialog(this.clone(), window, cx);
-                    }
-                });
+                let update = cx.update(|window, cx| Self::handle_event(&view, event, window, cx));
                 if update.is_err() {
                     break;
                 }
@@ -146,9 +143,36 @@ impl Dashboard {
         .detach();
     }
 
+    fn handle_event(
+        view: &gpui_kit::Entity<Self>,
+        event: Event,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let open_settings =
+            matches!(&event, Event::Settings(_)) && view.read(cx).settings.is_empty();
+        let close =
+            matches!(&event, Event::Done(Ok(_))) && view.read(cx).activity.close_after_disconnect;
+        if let Event::Live(frames) = &event {
+            liveview::open(frames.clone(), window, cx);
+        }
+        view.update(cx, |view, cx| {
+            view.receive(event);
+            cx.notify();
+        });
+        if close && view.update(cx, Dashboard::request_close) {
+            window.remove_window();
+        }
+        if open_settings {
+            Self::open_settings_dialog(view.downgrade(), window, cx);
+        }
+    }
+
     fn receive(&mut self, event: Event) {
         match event {
-            Event::Connection(state) => self.activity.connection = state,
+            Event::Connection(state) => self.activity.set_connection(state),
+            Event::Session(session) => self.activity.session = Some(session),
+            Event::Live(frames) => self.activity.live = Some(frames),
             Event::File(entry) => self.library.entries.push(entry),
             Event::Listed(count, cache) => {
                 self.library.total = count;
@@ -166,12 +190,31 @@ impl Dashboard {
         }
     }
 
+    fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(frames) = &self.activity.live {
+            self.activity.close_after_disconnect = true;
+            frames.close();
+        } else if !self.activity.busy && self.activity.session.is_some() {
+            self.activity.close_after_disconnect = true;
+            self.start(Action::Disconnect, cx);
+        }
+        !self.activity.busy
+    }
+
+    fn disconnect(&mut self) {
+        if let Some(session) = self.activity.session.take() {
+            self.activity.begin(Action::Disconnect.label());
+            session.close();
+        }
+    }
+
     fn start(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.activity.busy {
             return;
         }
         cx.notify();
         match action {
+            Action::Disconnect => self.disconnect(),
             Action::Browse => self.browse(cx),
             Action::History => self.history = true,
             Action::Cancel => self.history = false,
@@ -198,7 +241,7 @@ impl Dashboard {
         }
         if matches!(
             action,
-            Action::Local | Action::Scan | Action::Sync | Action::Setup
+            Action::Local | Action::Connect | Action::Scan | Action::Sync | Action::Setup
         ) {
             self.history = false;
             self.library = Library {
@@ -214,7 +257,13 @@ impl Dashboard {
             settings: self.settings.clone(),
             events: self.events.clone(),
         };
-        if let Err(error) = job.spawn() {
+        if let Some(session) = &self.activity.session {
+            if session.try_send(job).is_err() {
+                self.activity.session = None;
+                self.activity
+                    .finish(Err("Camera session ended. Connect again.".into()));
+            }
+        } else if let Err(error) = job.spawn() {
             self.activity.finish(Err(error.to_string()));
         }
     }
@@ -317,7 +366,7 @@ pub(super) fn open(matches: &ArgMatches) -> Result<()> {
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     weak.upgrade()
-                        .is_none_or(|view| !view.read(cx).activity.busy)
+                        .is_none_or(|view| view.update(cx, Dashboard::request_close))
                 });
                 view
             })

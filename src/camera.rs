@@ -20,6 +20,8 @@ pub(crate) mod gallery;
 mod info;
 mod liveview;
 #[cfg(feature = "gui")]
+pub(crate) mod mjpeg;
+#[cfg(feature = "gui")]
 pub(crate) mod settings;
 pub use action::{format_sd_card, turn_off_wifi};
 pub use config::{set_date_time, set_name};
