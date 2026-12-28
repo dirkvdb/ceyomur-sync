@@ -27,6 +27,7 @@ pub(crate) struct Preferences {
     pub light_theme: Option<String>,
     pub dark_theme: Option<String>,
     pub autoconnect: bool,
+    pub destination: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -144,6 +145,7 @@ mod tests {
             light_theme: Some("Gruvbox Light".into()),
             dark_theme: Some("Tokyo Night".into()),
             autoconnect: true,
+            destination: Some(directory.path().join("Camera recordings")),
         };
         config.save_to(&path).unwrap();
         let saved = Config::load_from(&path).unwrap();

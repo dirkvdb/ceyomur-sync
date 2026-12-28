@@ -14,6 +14,7 @@ use crate::{Args, Config, config::Preferences};
 use activity::Activity;
 use anyhow::{Result, ensure};
 use async_channel::Sender;
+use clap::{ArgMatches, FromArgMatches, parser::ValueSource};
 use gpui_kit::{
     App, Bounds, Context, PathPromptOptions, Window, WindowBounds, WindowOptions, prelude::*, px,
     size,
@@ -39,7 +40,7 @@ enum Action {
 impl Action {
     fn navigation_label(self) -> &'static str {
         match self {
-            Self::Browse => "Change folder",
+            Self::Browse => "Change folder…",
             Self::Previous => "Previous",
             Self::Next => "Next",
             Self::Cancel => "Close",
@@ -199,6 +200,7 @@ impl Dashboard {
             action,
             Action::Local | Action::Scan | Action::Sync | Action::Setup
         ) {
+            self.history = false;
             self.library = Library {
                 page,
                 local: action == Action::Local,
@@ -232,18 +234,21 @@ impl Dashboard {
                 }
                 match choice {
                     Ok(Ok(Some(mut paths))) => {
-                        if let Some(path) = paths.pop() {
+                        let Some(path) = paths.pop() else { return };
+                        let next = Preferences {
+                            destination: Some(path.clone()),
+                            ..view.preferences.clone()
+                        };
+                        if view.save_preferences(next) {
                             view.args.output = path;
                             view.run(Action::Local, 0);
                         }
                     }
                     Ok(Ok(None)) => return,
-                    Ok(Err(error)) => view
-                        .activity
-                        .finish(Err(format!("Folder picker: {error:#}"))),
-                    Err(_) => view
-                        .activity
-                        .finish(Err("Folder picker unavailable".into())),
+                    Ok(Err(error)) => {
+                        view.preference_error = Some(format!("Folder picker: {error:#}"))
+                    }
+                    Err(_) => view.preference_error = Some("Folder picker unavailable".into()),
                 }
                 cx.notify();
             });
@@ -252,11 +257,25 @@ impl Dashboard {
     }
 }
 
-pub(super) fn open(args: Args) -> Result<()> {
+fn startup_args(matches: &ArgMatches, preferences: &Preferences) -> Result<Args> {
+    let mut args = Args::from_arg_matches(matches)?;
+    if matches.value_source("output") == Some(ValueSource::DefaultValue)
+        && let Some(path) = &preferences.destination
+    {
+        args.output.clone_from(path);
+    }
+    Ok(args)
+}
+
+pub(super) fn open(matches: &ArgMatches) -> Result<()> {
     ensure!(
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some(),
         "The desktop requires a Wayland or X11 display"
     );
+    let preferences = Config::load()
+        .map(|config| config.desktop)
+        .unwrap_or_default();
+    let args = startup_args(matches, &preferences)?;
     let (events, receiver) = async_channel::unbounded();
     log::set_boxed_logger(Box::new(CameraLog(events.clone())))?;
     log::set_max_level(log::LevelFilter::Info);
@@ -281,9 +300,7 @@ pub(super) fn open(args: Args) -> Result<()> {
                     Dashboard::listen(receiver, window, cx);
                     let mut view = Dashboard {
                         camera: camera_label(&args),
-                        preferences: Config::load()
-                            .map(|config| config.desktop)
-                            .unwrap_or_default(),
+                        preferences,
                         preference_error: None,
                         page: Default::default(),
                         args,
@@ -308,6 +325,27 @@ pub(super) fn open(args: Args) -> Result<()> {
             cx.activate(true);
         });
     Ok(())
+}
+
+#[test]
+fn saved_destination_only_replaces_the_default_output() {
+    use clap::{CommandFactory, builder::Resettable};
+
+    let preferences = Preferences {
+        destination: Some("/saved".into()),
+        ..Default::default()
+    };
+    let command = Args::command().mut_arg("output", |arg| arg.env(Resettable::Reset));
+    let default = command.clone().get_matches_from(["test"]);
+    let explicit = command.get_matches_from(["test", "./recordings"]);
+    assert_eq!(
+        startup_args(&default, &preferences).unwrap().output,
+        std::path::Path::new("/saved")
+    );
+    assert_eq!(
+        startup_args(&explicit, &preferences).unwrap().output,
+        std::path::Path::new("./recordings")
+    );
 }
 
 #[test]

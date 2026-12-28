@@ -296,7 +296,7 @@ fn main() -> Result<ExitCode> {
     let matches = cli().get_matches();
     #[cfg(feature = "gui")]
     if let Some(gui) = matches.subcommand_matches("gui") {
-        gui::open(Args::from_arg_matches(gui)?)?;
+        gui::open(gui)?;
         return Ok(ExitCode::SUCCESS);
     }
     let progress = Arc::new(Progress::new());

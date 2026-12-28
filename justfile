@@ -3,7 +3,7 @@ sync $interface="":
     cargo build --release
     ./target/release/ceyomur-sync ${interface:+--interface "$interface"}
 
-gui $interface="":
+run $interface="":
     cargo run --release --features gui -- gui
 
 # Dump read-only camera information using the same credentials as sync.

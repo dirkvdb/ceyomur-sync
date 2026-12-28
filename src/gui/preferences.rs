@@ -3,11 +3,13 @@ use super::{Action, Config, Dashboard, Preferences};
 use crate::config::Appearance;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable, Theme, ThemeConfig, ThemeMode, ThemeRegistry, WindowExt,
+    ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, ThemeConfig, ThemeMode,
+    ThemeRegistry, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
     switch::Switch,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{App, Context, SharedString, TestSupportExt, WeakEntity, Window, div, prelude::*};
@@ -25,6 +27,7 @@ pub(super) fn load_themes(cx: &mut App) {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Page {
     Connections,
+    Library,
     #[default]
     Appearance,
     About,
@@ -34,6 +37,7 @@ impl Page {
     fn details(self) -> (&'static str, &'static str, AssetIcon) {
         match self {
             Self::Connections => ("settings-connections", "Connections", AssetIcon::Network),
+            Self::Library => ("settings-library", "Library", AssetIcon::FolderOpen),
             Self::Appearance => ("settings-appearance", "Appearance", AssetIcon::Palette),
             Self::About => ("settings-about", "About", AssetIcon::Info),
         }
@@ -147,7 +151,13 @@ async fn settings_keep_navigation_visible_while_scrolling_themes(
         .unwrap();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        let scan = window.find("scan-camera");
+        assert_eq!(scan.label(), Some("Scan camera"));
+        assert!(window.find("camera-menu").bounds().right() <= scan.bounds().left());
         let dot = window.find("connection-indicator").bounds();
+        assert!(scan.bounds().right() <= dot.left());
+        assert!(window.try_find("change-folder").is_none());
+        assert!(window.try_find("destination-path").is_none());
         assert!(dot.right() <= window.find("app-settings").bounds().left());
         window.click("app-settings", cx);
         let navigation = window.find("settings-appearance").bounds();
@@ -166,6 +176,9 @@ async fn settings_keep_navigation_visible_while_scrolling_themes(
         window.click("settings-connections", cx);
         assert!(view.read(cx).page == Page::Connections);
         assert_eq!(window.find("autoconnect").checked(), Some(false));
+        window.click("settings-library", cx);
+        assert!(window.find("destination-path").visible());
+        assert!(window.find("change-folder").visible());
         assert_settings_alignment(window, cx);
         window.press("escape", cx);
     })
@@ -177,6 +190,7 @@ fn assert_settings_alignment(window: &mut Window, cx: &mut App) {
     use gpui_kit::{px, test::TestWindowExt};
     let rows = [
         "settings-connections",
+        "settings-library",
         "settings-appearance",
         "settings-about",
     ];
@@ -227,17 +241,24 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.save_preferences(next) {
+            self.preferences.apply(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_preferences(&mut self, next: Preferences) -> bool {
         match Config::update(|config| config.desktop = next.clone()) {
             Ok(_) => {
                 self.preferences = next;
                 self.preference_error = None;
-                self.preferences.apply(window, cx);
+                true
             }
             Err(error) => {
-                self.preference_error = Some(format!("Couldn’t save app settings: {error:#}"))
+                self.preference_error = Some(format!("Couldn’t save app settings: {error:#}"));
+                false
             }
         }
-        cx.notify();
     }
 
     pub(super) fn open_preferences(view: WeakEntity<Self>, window: &mut Window, cx: &mut App) {
@@ -288,7 +309,13 @@ impl Dashboard {
             .border_color(cx.theme().border)
             .p_2()
             .children(
-                [Page::Connections, Page::Appearance, Page::About].map(|page| {
+                [
+                    Page::Connections,
+                    Page::Library,
+                    Page::Appearance,
+                    Page::About,
+                ]
+                .map(|page| {
                     let (id, title, icon) = page.details();
                     let view = view.clone();
                     Button::new(id)
@@ -335,6 +362,9 @@ impl Dashboard {
         let body = match self.page {
             Page::Connections => self
                 .connection_preferences(view.clone(), cx)
+                .into_any_element(),
+            Page::Library => self
+                .library_preferences(view.clone(), cx)
                 .into_any_element(),
             Page::Appearance => self.appearance_page(view.clone(), cx).into_any_element(),
             Page::About => v_flex()
@@ -384,6 +414,35 @@ impl Dashboard {
                             .id((gpui_kit::ElementId::from("page-scroll"), id))
                             .child(div().px_4().py_6().child(body)),
                     ),
+            )
+    }
+
+    fn library_preferences(&self, view: WeakEntity<Self>, cx: &App) -> impl IntoElement + use<> {
+        let path = self.args.output.display().to_string();
+        let browse = Button::new("change-folder")
+            .small()
+            .icon(IconName::FolderOpen)
+            .label(Action::Browse.label())
+            .disabled(self.activity.busy)
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, |view, cx| view.start(Action::Browse, cx));
+            });
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(heading("Destination").flex_1().min_w_0())
+                    .child(browse),
+            )
+            .child(
+                div()
+                    .id("destination-path")
+                    .test_support()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(path.clone())
+                    .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
             )
     }
 

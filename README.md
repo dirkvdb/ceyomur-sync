@@ -34,15 +34,15 @@ Or try it without installing: `nix run github:dirkvdb/ceyomur-sync -- --help`.
 Build with a recent Rust toolchain (tested with 1.101), the Linux desktop build dependencies (pkg-config, fontconfig, libxkbcommon, XCB, Wayland and ALSA development libraries, plus NASM on x86-64), and a Vulkan-capable display. Have FFmpeg with the `fd` protocol and mpv on your PATH.
 
 ```sh
-cargo run --locked --features gui -- gui ./recordings
+cargo run --locked --features gui -- gui
 ```
 
-By default the GPUI Kit 1.1 window opens the local `DCIM` library without connecting to the camera. **Change folder** chooses a different destination for this session. Use **Show in folder** to reveal a saved recording in your file manager.
+By default the GPUI Kit 1.1 window opens the local `DCIM` library without connecting to the camera. Choose **Settings → Library → Change folder…** to set the destination for local browsing and sync. The app remembers it across launches (default: `./recordings`). A folder passed to `gui` or set in `WILDCAM_OUTPUT` overrides the saved folder at startup. Use **Show in folder** to reveal a saved recording in your file manager.
 
 - Choose **Play…** on a saved MP4, M4V or MOV in either gallery to watch it in the explorer. Pause, replay, skip five seconds in either direction or mute audio. Press Escape to close the player. Sync camera-only videos first. AVI files are listed but need an external player.
 
 - The **CY95** title-bar menu contains **Set up camera**, **Set clock**, **Livestream** and **Camera settings**. Hover over the dot beside it for the camera Wi-Fi session status. It returns to idle when the session ends, even if the gallery still shows camera files.
-- **Set up camera** saves the nearby camera's Bluetooth address. **Scan camera** reads the SD card and requests previews for the displayed page. Each page opens a new session and may temporarily switch Wi-Fi.
+- **Set up camera** saves the nearby camera's Bluetooth address. The refresh button next to **CY95** (**Scan camera**) reads the SD card and requests previews for the displayed page. Each page opens a new session and may temporarily switch Wi-Fi.
 - **Saved locally** means the expected file exists and matches the reported size, if available. **Camera only** means the file is absent. **Local conflict** means the destination is inaccessible, not a regular file, or has the wrong size. **Sync all** runs the existing non-overwriting download across the entire card, not just this page.
 - **Livestream** opens mpv. Close the player to restore the previous network. **Set clock** uses the computer's local date and time.
 - Open **Settings** with the gear in the title bar. In **Appearance**, select a preview card for each light and dark theme. Choose **Follow system** to switch between them with the desktop, or select **Light** or **Dark** to stay in one mode.

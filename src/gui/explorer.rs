@@ -22,21 +22,13 @@ impl Render for Dashboard {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.title_bar(cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .px_4()
-                    .pb_4()
-                    .gap_3()
-                    .map(|body| {
-                        if self.history {
-                            body.pt_3().child(self.history_panel(cx))
-                        } else {
-                            body.child(self.toolbar(cx)).child(self.gallery(cx))
-                        }
-                    }),
-            )
+            .child(v_flex().flex_1().min_h_0().px_4().pb_4().map(|body| {
+                if self.history {
+                    body.pt_3().child(self.history_panel(cx))
+                } else {
+                    body.child(self.gallery(cx))
+                }
+            }))
             .child(self.status_bar(cx))
     }
 }
@@ -133,6 +125,16 @@ impl Dashboard {
                     .min_w_0()
                     .child(div().flex_1())
                     .child(self.camera_menu(cx))
+                    .child(
+                        Button::new("scan-camera")
+                            .small()
+                            .ghost()
+                            .icon(IconName::RefreshCw)
+                            .accessibility_label(Action::Scan.label())
+                            .tooltip(Action::Scan.label())
+                            .disabled(self.activity.busy)
+                            .on_click(cx.listener(|view, _, _, cx| view.start(Action::Scan, cx))),
+                    )
                     .child(self.connection_indicator(cx))
                     .child(
                         Button::new("app-settings")
@@ -191,32 +193,6 @@ impl Dashboard {
             .child(div().size_1p5().rounded_full().bg(color))
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        v_flex().child(
-            h_flex()
-                .gap_2()
-                .py_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Destination"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .truncate()
-                        .child(self.args.output.display().to_string()),
-                )
-                .child(self.button(Action::Browse, cx))
-                .child(self.button(Action::Sync, cx).outline()),
-        )
-    }
-
     fn gallery(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         v_flex()
             .flex_1()
@@ -251,7 +227,9 @@ impl Dashboard {
         };
         h_flex()
             .gap_2()
-            .child(self.button(Action::Scan, cx))
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
             .child(self.button(Action::Local, cx))
             .child(
                 div()
@@ -270,6 +248,7 @@ impl Dashboard {
             .when(lib.page + 1 < pages, |bar| {
                 bar.child(self.button(Action::Next, cx))
             })
+            .child(self.button(Action::Sync, cx).outline())
     }
 
     fn empty(&self) -> Empty {
@@ -286,12 +265,12 @@ impl Dashboard {
         } else if self.library.local {
             (
                 "No local recordings yet",
-                "Set up a nearby camera, then choose Scan camera to preview its files.",
+                "Set up a nearby camera, then use the refresh button next to CY95 to preview its files.",
             )
         } else {
             (
                 "No files shown",
-                "Scan camera to refresh the SD card listing.",
+                "Use the refresh button next to CY95 to scan the SD card again.",
             )
         };
         Empty::new().header(
@@ -305,8 +284,6 @@ impl Dashboard {
 fn command_icon(action: Action) -> Option<IconName> {
     Some(match action {
         Action::Live => IconName::Play,
-
-        Action::Browse => IconName::FolderOpen,
         Action::Sync => IconName::ArrowDown,
         Action::Previous => IconName::ChevronLeft,
         Action::Next => IconName::ChevronRight,
