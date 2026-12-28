@@ -4,6 +4,8 @@ devenv.local.nix
 devenv.local.yaml
 
 # Generated agent skills
+/.agents/skills/gpui-kit
+/.agents/skills/gpui-kit-design-guides
 /.agents/skills/rust-best-practices
 
 # direnv

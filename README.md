@@ -37,15 +37,22 @@ Build with a recent Rust toolchain (tested with 1.101), the Linux GPUI build dep
 cargo run --locked --features gui -- gui ./recordings
 ```
 
-The GPUI Kit 1.1 window opens the local `DCIM` library without connecting to the camera. **Change folder** chooses a different destination for this session. Click a saved recording to reveal it in your file manager.
+By default the GPUI Kit 1.1 window opens the local `DCIM` library without connecting to the camera. **Change folder** chooses a different destination for this session. Click a saved recording to reveal it in your file manager.
 
+- The **CY95** title-bar menu contains **Set up camera**, **Set clock**, **Livestream** and **Camera settings**. Hover over the dot beside it for the camera Wi-Fi session status. It returns to idle when the session ends, even if the gallery still shows camera files.
 - **Set up camera** saves the nearby camera's Bluetooth address. **Scan camera** reads the SD card and requests previews for the displayed page. Each page opens a new session and may temporarily switch Wi-Fi.
 - **Saved locally** means the expected file exists and matches the reported size, if available. **Camera only** means the file is absent. **Local conflict** means the destination is inaccessible, not a regular file, or has the wrong size. **Sync all** runs the existing non-overwriting download across the entire card, not just this page.
 - **Livestream** opens mpv. Close the player to restore the previous network. **Set clock** uses the computer's local date and time.
-- **Settings** reads the camera's menu. Choose supported options, then **Save changes** to apply them. The app checks for stale values and reads changes back before requesting a save. **Close** discards unsaved edits. A failed operation may have already changed a running camera setting; reload before retrying.
+- Open **Settings** with the gear in the title bar. In **Appearance**, select a preview card for each light and dark theme. Choose **Follow system** to switch between them with the desktop, or select **Light** or **Dark** to stay in one mode.
+- Under **Connections**, enable **Connect on startup** to run **Scan camera** instead of opening local files on the next launch. This temporarily joins camera Wi-Fi and restores the previous network afterward. It does not sync recordings. If the camera is unavailable, choose **Local files** or retry with **Scan camera**.
+- **Camera settings** reads the camera's menu over Wi-Fi. Choose supported options, then **Save changes** to apply them. The app checks for stale values and reads changes back before requesting a save. **Close** discards unsaved edits. A failed operation may have already changed a running camera setting; reload before retrying.
 - **Activity** shows the last operation's details. Missing previews do not prevent syncing.
 
 The normal build remains CLI-only. The `gui` subcommand accepts the same destination, environment variables and camera flags as sync.
+
+### Updating bundled themes
+
+Run `just sync-themes` after updating GPUI Kit. The recipe uses `uv`, downloads the crate pinned in `Cargo.lock` from crates.io, verifies its checksum, and fetches the matching GitHub source revision. Keep `themes/*.json` and `src/gui/bundled_themes.rs` together when committing the update. Rebuild the GUI to include the new themes. Normal builds and runtime theme selection do not require a theme download.
 
 ## Usage
 

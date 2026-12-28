@@ -1,7 +1,17 @@
 use std::collections::VecDeque;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Connection {
+    #[default]
+    Idle,
+    Connecting,
+    Connected,
+    Failed,
+}
+
 #[derive(Default)]
 pub(super) struct Activity {
+    pub connection: Connection,
     pub busy: bool,
     pub failed: bool,
     pub status: &'static str,
@@ -29,6 +39,11 @@ impl Activity {
     pub fn finish(&mut self, result: Result<String, String>) {
         self.busy = false;
         self.failed = result.is_err();
+        self.connection = if self.failed && self.connection == Connection::Connecting {
+            Connection::Failed
+        } else {
+            Connection::Idle
+        };
         self.status = if self.failed { "Failed" } else { "Complete" };
         self.push(result.unwrap_or_else(|error| error));
     }
@@ -37,6 +52,19 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_tracks_sessions_not_cached_results_or_local_errors() {
+        let mut activity = Activity::default();
+        activity.finish(Err("Local error".into()));
+        assert_eq!(activity.connection, Connection::Idle);
+        activity.connection = Connection::Connecting;
+        activity.finish(Err("No adapter".into()));
+        assert_eq!(activity.connection, Connection::Failed);
+        activity.connection = Connection::Connected;
+        activity.finish(Ok("Scan complete".into()));
+        assert_eq!(activity.connection, Connection::Idle);
+    }
 
     #[test]
     fn prevents_overlapping_camera_sessions_until_cleanup_finishes() {

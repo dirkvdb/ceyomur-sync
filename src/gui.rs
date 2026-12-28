@@ -1,25 +1,22 @@
 //! Desktop UI. Only the worker touches Bluetooth, NetworkManager or HTTP.
 mod activity;
+mod appearance;
+mod bundled_themes;
 mod explorer;
 mod local;
+mod preferences;
+mod settings_dialog;
 mod worker;
 
-use crate::camera::{
-    gallery::{Entry, PAGE_SIZE},
-    settings::Setting,
-};
-use crate::{Args, Config};
+use crate::camera::{gallery::Entry, settings::Setting};
+use crate::{Args, Config, config::Preferences};
 use activity::Activity;
 use anyhow::{Result, ensure};
 use async_channel::Sender;
 use gpui_kit::{
-    App, Bounds, Context, FontWeight, PathPromptOptions, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, PathPromptOptions, Window, WindowBounds, WindowOptions, prelude::*, px,
+    size,
 };
-
-const MINT: u32 = 0x98e7be;
-const MUTED: u32 = 0xa2b4b1;
-const INK: u32 = 0x101c1d;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
@@ -58,7 +55,7 @@ impl Action {
             Self::Live => "Livestream",
             Self::Scan => "Scan camera",
             Self::Local => "Local files",
-            Self::Settings => "Settings",
+            Self::Settings => "Camera settings…",
             Self::Save => "Save changes",
             _ => self.navigation_label(),
         }
@@ -66,6 +63,7 @@ impl Action {
 }
 
 enum Event {
+    Connection(activity::Connection),
     Message(String),
     File(Entry),
     Listed(usize, tempfile::TempDir),
@@ -100,6 +98,9 @@ struct Dashboard {
     activity: Activity,
     events: Sender<Event>,
     camera: String,
+    preferences: Preferences,
+    page: preferences::Page,
+    preference_error: Option<String>,
     library: Library,
     settings: Vec<Setting>,
     history: bool,
@@ -112,6 +113,7 @@ fn camera_label(args: &Args) -> String {
     match Config::load() {
         Ok(Config {
             bluetooth_mac: Some(mac),
+            ..
         }) => format!("Saved: {mac}"),
         Ok(_) => "No saved camera".into(),
         Err(error) => format!("Configuration error: {error:#}"),
@@ -119,12 +121,20 @@ fn camera_label(args: &Args) -> String {
 }
 
 impl Dashboard {
-    fn listen(receiver: async_channel::Receiver<Event>, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+    fn listen(receiver: async_channel::Receiver<Event>, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = receiver.recv().await {
-                let update = this.update(cx, |view, cx| {
-                    view.receive(event);
-                    cx.notify();
+                let Some(view) = this.upgrade() else { break };
+                let update = cx.update(|window, cx| {
+                    let open_settings =
+                        matches!(&event, Event::Settings(_)) && view.read(cx).settings.is_empty();
+                    view.update(cx, |view, cx| {
+                        view.receive(event);
+                        cx.notify();
+                    });
+                    if open_settings {
+                        Self::open_settings_dialog(this.clone(), window, cx);
+                    }
                 });
                 if update.is_err() {
                     break;
@@ -136,6 +146,7 @@ impl Dashboard {
 
     fn receive(&mut self, event: Event) {
         match event {
+            Event::Connection(state) => self.activity.connection = state,
             Event::File(entry) => self.library.entries.push(entry),
             Event::Listed(count, cache) => {
                 self.library.total = count;
@@ -161,10 +172,7 @@ impl Dashboard {
         match action {
             Action::Browse => self.browse(cx),
             Action::History => self.history = true,
-            Action::Cancel => {
-                self.settings.clear();
-                self.history = false;
-            }
+            Action::Cancel => self.history = false,
             Action::Previous | Action::Next => {
                 let page = if action == Action::Previous {
                     self.library.page.saturating_sub(1)
@@ -241,29 +249,6 @@ impl Dashboard {
         })
         .detach();
     }
-
-    fn button(&self, action: Action, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let primary = matches!(action, Action::Sync | Action::Save);
-        let disabled = self.activity.busy
-            || (action == Action::Save && self.settings.iter().all(|s| s.selected == s.original));
-        div()
-            .id(action.label())
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .bg(rgb(if primary { MINT } else { 0x263839 }))
-            .text_color(rgb(if primary { INK } else { 0xe7f0ee }))
-            .when(disabled, |button| button.opacity(0.45))
-            .when(!disabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(if primary { 0xbdf5d4 } else { 0x395052 })))
-                    .on_click(cx.listener(move |view, _, _, cx| view.start(action, cx)))
-            })
-            .child(action.label())
-    }
 }
 
 pub(super) fn open(args: Args) -> Result<()> {
@@ -275,28 +260,31 @@ pub(super) fn open(args: Args) -> Result<()> {
     log::set_boxed_logger(Box::new(CameraLog(events.clone())))?;
     log::set_max_level(log::LevelFilter::Info);
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            preferences::load_themes(cx);
             let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Ceyomur Sync".into()),
-                    ..Default::default()
-                }),
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
                     size(px(1080.), px(780.)),
                     cx,
                 ))),
                 window_min_size: Some(size(px(860.), px(560.))),
-                ..Default::default()
+                ..gpui_kit::component::TitleBar::window_options()
             };
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             gpui_kit::open_window(options, cx, move |window, cx| {
+                window.set_window_title("Ceyomur Sync");
                 let view = cx.new(|cx: &mut Context<Dashboard>| {
-                    Dashboard::listen(receiver, cx);
+                    Dashboard::listen(receiver, window, cx);
                     let mut view = Dashboard {
                         camera: camera_label(&args),
+                        preferences: Config::load()
+                            .map(|config| config.desktop)
+                            .unwrap_or_default(),
+                        preference_error: None,
+                        page: Default::default(),
                         args,
                         events,
                         activity: Activity::default(),
@@ -304,7 +292,8 @@ pub(super) fn open(args: Args) -> Result<()> {
                         history: false,
                         library: Library::default(),
                     };
-                    view.run(Action::Local, 0);
+                    view.initialize_preferences(window, cx);
+                    view.run(view.preferences.startup_action(), 0);
                     view
                 });
                 let weak = view.downgrade();
@@ -329,6 +318,9 @@ fn errors_clear_only_partial_listings() {
         activity: Activity::default(),
         events: async_channel::unbounded().0,
         camera: String::new(),
+        preferences: Preferences::default(),
+        page: Default::default(),
+        preference_error: None,
         library: Library::default(),
         settings: Vec::new(),
         history: false,

@@ -1,4 +1,4 @@
-//! The CLI's own settings, kept in `$XDG_CONFIG_HOME/ceyomur-sync/config.toml`.
+//! Application settings, kept in `$XDG_CONFIG_HOME/ceyomur-sync/config.toml`.
 
 use std::env;
 use std::ffi::OsString;
@@ -11,10 +11,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::network;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct Preferences {
+    pub theme: Appearance,
+    pub light_theme: Option<String>,
+    pub dark_theme: Option<String>,
+    pub autoconnect: bool,
+}
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct Config {
     /// The camera's Bluetooth MAC address, as `setup` found it.
     pub bluetooth_mac: Option<String>,
+    #[serde(default)]
+    pub(crate) desktop: Preferences,
 }
 
 impl Config {
@@ -23,10 +43,12 @@ impl Config {
         Self::load_from(&path()?)
     }
 
-    /// Save the settings and return the file they were saved to.
-    pub fn save(&self) -> Result<PathBuf> {
+    /// Change only the requested settings, preserving the rest of the saved configuration.
+    pub fn update(change: impl FnOnce(&mut Self)) -> Result<PathBuf> {
         let path = path()?;
-        self.save_to(&path)?;
+        let mut config = Self::load_from(&path)?;
+        change(&mut config);
+        config.save_to(&path)?;
         Ok(path)
     }
 
@@ -102,11 +124,31 @@ mod tests {
         let path = directory.path().join("nested/config.toml");
         Config {
             bluetooth_mac: Some("d23500112233".into()),
+            ..Default::default()
         }
         .save_to(&path)
         .unwrap();
         let config = Config::load_from(&path).unwrap();
         assert_eq!(config.bluetooth_mac.as_deref(), Some("D2:35:00:11:22:33"));
+    }
+
+    #[test]
+    fn desktop_preferences_round_trip_alongside_legacy_camera_config() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "bluetooth_mac = '00:11:22:33:44:55'").unwrap();
+        let mut config = Config::load_from(&path).unwrap();
+        assert_eq!(config.desktop, Preferences::default());
+        config.desktop = Preferences {
+            theme: Appearance::Dark,
+            light_theme: Some("Gruvbox Light".into()),
+            dark_theme: Some("Tokyo Night".into()),
+            autoconnect: true,
+        };
+        config.save_to(&path).unwrap();
+        let saved = Config::load_from(&path).unwrap();
+        assert_eq!(saved.desktop, config.desktop);
+        assert_eq!(saved.bluetooth_mac, config.bluetooth_mac);
     }
 
     #[test]

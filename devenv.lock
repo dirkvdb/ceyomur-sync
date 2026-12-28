@@ -17,6 +17,23 @@
         "type": "github"
       }
     },
+    "gpui-kit": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797822075,
+        "narHash": "sha256-1GsZM4uTIoHYslU0PNOJYoR8+dhts7Uku22ZsCzMeH8=",
+        "owner": "longbridge",
+        "repo": "gpui-kit",
+        "rev": "69b14e8f8481e4e675b179c38dfff33e29b304f5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "longbridge",
+        "repo": "gpui-kit",
+        "rev": "69b14e8f8481e4e675b179c38dfff33e29b304f5",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "inputs": {
         "nixpkgs-src": "nixpkgs-src"
@@ -56,8 +73,30 @@
     "root": {
       "inputs": {
         "devenv": "devenv",
+        "gpui-kit": "gpui-kit",
         "nixpkgs": "nixpkgs",
+        "rust-overlay": "rust-overlay",
         "s-stack": "s-stack"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798360360,
+        "narHash": "sha256-o/hgIfdzx63lANwiyxBLifR23vVS6jK6mreNfvka6Fo=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "571aca634c15edf0765a67167a4aa999f04324fe",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
       }
     },
     "s-stack": {

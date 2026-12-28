@@ -1,133 +1,247 @@
-use super::*;
-use crate::camera::gallery::State;
-use gpui_kit::{ObjectFit, img, relative};
+use super::{Action, Dashboard, Entry, activity::Connection};
+use crate::camera::gallery::{PAGE_SIZE, State};
+use gpui_kit::TestSupportExt;
+use gpui_kit::component::{
+    ActiveTheme, Disableable, IconName, Sizable, TitleBar,
+    button::{Button, ButtonVariants},
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
+    spinner::Spinner,
+    status_bar::StatusBar,
+    tag::Tag,
+    tooltip::Tooltip,
+    v_flex,
+};
+use gpui_kit::{App, Context, ObjectFit, Role, Window, div, img, prelude::*, relative};
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut layout = div()
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
-            .p_5()
-            .gap_3()
-            .bg(rgb(INK))
-            .text_color(rgb(0xf0f6f3));
-        if !self.settings.is_empty() {
-            layout = layout.child(self.dialog(cx));
-        } else if self.history {
-            layout = layout
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("Activity / newest first")
-                        .child(self.button(Action::Cancel, cx)),
-                )
-                .child(
-                    div()
-                        .id("history")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .text_sm()
-                        .children(
-                            self.activity
-                                .lines
-                                .iter()
-                                .map(|line| div().py_2().child(line.clone())),
-                        ),
-                );
-        } else {
-            layout = layout.child(self.toolbar(cx)).child(self.gallery(cx));
-        }
-        let color = match (self.activity.busy, self.activity.failed) {
-            (true, _) => 0xffcf89,
-            (_, true) => 0xff9f95,
-            _ => MINT,
-        };
-        layout.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .text_sm()
-                .child(div().text_color(rgb(color)).child(self.activity.status))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_color(rgb(MUTED))
-                        .child(self.activity.lines.front().cloned().unwrap_or_default()),
-                )
-                .when(!self.history && self.settings.is_empty(), |bar| {
-                    bar.child(self.button(Action::History, cx))
-                }),
-        )
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.title_bar(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .px_4()
+                    .pb_4()
+                    .gap_3()
+                    .map(|body| {
+                        if self.history {
+                            body.pt_3().child(self.history_panel(cx))
+                        } else {
+                            body.child(self.toolbar(cx)).child(self.gallery(cx))
+                        }
+                    }),
+            )
+            .child(self.status_bar(cx))
     }
 }
 
 impl Dashboard {
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
+    fn button(&self, action: Action, cx: &mut Context<Self>) -> Button {
+        Button::new(("command", action as usize))
+            .small()
+            .label(action.label())
+            .when_some(command_icon(action), |button, icon| button.icon(icon))
+            .disabled(self.activity.busy)
+            .when(
+                matches!(action, Action::History | Action::Cancel),
+                |button| button.ghost(),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.start(action, cx)))
+    }
+
+    fn history_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Ceyomur Sync"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(format!("CY95   /   {}", self.camera)),
-                            ),
-                    )
-                    .children(
-                        [Action::Setup, Action::Clock, Action::Live, Action::Settings]
-                            .into_iter()
-                            .map(|a| self.button(a, cx)),
-                    ),
+                h_flex()
+                    .justify_between()
+                    .child("Activity (newest first)")
+                    .child(self.button(Action::Cancel, cx)),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .bg(rgb(0x192a2b))
-                    .rounded_lg()
-                    .p_2()
-                    .child(
-                        div()
-                            .pl_2()
-                            .text_xs()
-                            .text_color(rgb(MINT))
-                            .child("DESTINATION"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .truncate()
-                            .child(self.args.output.display().to_string()),
-                    )
-                    .child(self.button(Action::Browse, cx))
-                    .child(self.button(Action::Sync, cx)),
+                v_flex()
+                    .id("history")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .text_sm()
+                    .children(
+                        self.activity
+                            .lines
+                            .iter()
+                            .map(|line| div().py_2().child(line.clone())),
+                    ),
             )
     }
 
+    fn status_bar(&self, cx: &mut Context<Self>) -> StatusBar {
+        let status_color = if self.activity.failed {
+            cx.theme().danger
+        } else {
+            cx.theme().foreground
+        };
+        let details = if self.history {
+            Action::Cancel
+        } else {
+            Action::History
+        };
+        StatusBar::new()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .overflow_hidden()
+                    .when(self.activity.busy, |line| {
+                        line.child(Spinner::new().xsmall())
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(status_color)
+                            .child(self.activity.status),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .child(self.activity.lines.front().cloned().unwrap_or_default()),
+                    ),
+            )
+            .when(details == Action::History, |bar| {
+                bar.right(self.button(details, cx))
+            })
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        TitleBar::new()
+            .on_close_window(cx.listener(|view, _, window, _| {
+                if !view.activity.busy {
+                    window.remove_window();
+                }
+            }))
+            .child(
+                h_flex()
+                    .size_full()
+                    .pr_2()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().flex_1())
+                    .child(self.camera_menu(cx))
+                    .child(self.connection_indicator(cx))
+                    .child(
+                        Button::new("app-settings")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Settings)
+                            .accessibility_label("Settings")
+                            .tooltip("Settings")
+                            .disabled(self.activity.busy)
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                Self::open_preferences(cx.weak_entity(), window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn camera_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        let camera = self.camera.clone();
+        Button::new("camera-menu")
+            .small()
+            .ghost()
+            .label("CY95")
+            .accessibility_label("CY95 camera actions")
+            .dropdown_caret(true)
+            .disabled(self.activity.busy)
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.label(camera.clone());
+                for action in [Action::Setup, Action::Clock, Action::Live, Action::Settings] {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(action.label()).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| view.start(action, cx));
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
+    fn connection_indicator(&self, cx: &App) -> impl IntoElement + use<> {
+        let (label, color) = match self.activity.connection {
+            Connection::Idle => ("No active camera session", cx.theme().muted_foreground),
+            Connection::Connecting => ("Connecting to camera Wi-Fi", cx.theme().warning),
+            Connection::Connected => ("Connected to camera Wi-Fi", cx.theme().success),
+            Connection::Failed => ("Camera connection failed", cx.theme().danger),
+        };
+        div()
+            .id("connection-indicator")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(label)
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .flex_none()
+            .py_2()
+            .child(div().size_1p5().rounded_full().bg(color))
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        v_flex().child(
+            h_flex()
+                .gap_2()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Destination"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .truncate()
+                        .child(self.args.output.display().to_string()),
+                )
+                .child(self.button(Action::Browse, cx))
+                .child(self.button(Action::Sync, cx).outline()),
+        )
+    }
+
     fn gallery(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(self.gallery_toolbar(cx))
+            .child(
+                v_flex()
+                    .id("files")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .when(self.library.entries.is_empty(), |grid| {
+                        grid.child(self.empty())
+                    })
+                    .children(self.library.entries.chunks(4).map(|files| {
+                        h_flex()
+                            .items_start()
+                            .children(files.iter().map(|file| tile(file, cx)))
+                    })),
+            )
+    }
+
+    fn gallery_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lib = &self.library;
         let pages = lib.total.div_ceil(PAGE_SIZE);
         let source = if lib.local {
@@ -135,57 +249,30 @@ impl Dashboard {
         } else {
             "Camera SD"
         };
-        let title = format!("{source}  /  {} files", lib.total);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap_3()
+        h_flex()
+            .gap_2()
+            .child(self.button(Action::Scan, cx))
+            .child(self.button(Action::Local, cx))
             .child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(self.button(Action::Scan, cx))
-                    .child(self.button(Action::Local, cx))
-                    .child(
-                        div()
-                            .pl_2()
-                            .flex_1()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child(title),
-                    )
-                    .when(lib.page > 0, |bar| {
-                        bar.child(self.button(Action::Previous, cx))
-                    })
-                    .when(pages > 1, |bar| {
-                        bar.child(format!("{} / {pages}", lib.page + 1))
-                    })
-                    .when(lib.page + 1 < pages, |bar| {
-                        bar.child(self.button(Action::Next, cx))
-                    }),
-            )
-            .child(
-                div()
-                    .id("files")
+                    .pl_2()
                     .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(lib.entries.is_empty(), |grid| grid.child(self.empty()))
-                    .children(lib.entries.chunks(4).enumerate().map(|(row, files)| {
-                        div().flex().pb_2().children(
-                            files
-                                .iter()
-                                .enumerate()
-                                .map(|(col, file)| tile(file, 4 * row + col)),
-                        )
-                    })),
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{source} · {} files", lib.total)),
             )
+            .when(lib.page > 0, |bar| {
+                bar.child(self.button(Action::Previous, cx))
+            })
+            .when(pages > 1, |bar| {
+                bar.child(format!("{} / {pages}", lib.page + 1))
+            })
+            .when(lib.page + 1 < pages, |bar| {
+                bar.child(self.button(Action::Next, cx))
+            })
     }
 
-    fn empty(&self) -> impl IntoElement + use<> {
+    fn empty(&self) -> Empty {
         let (heading, detail) = if self.activity.busy {
             (
                 "Working…",
@@ -207,178 +294,98 @@ impl Dashboard {
                 "Scan camera to refresh the SD card listing.",
             )
         };
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .h(px(230.))
-            .bg(rgb(0x152425))
-            .rounded_lg()
-            .child(div().text_lg().child(heading))
-            .child(div().text_sm().text_color(rgb(MUTED)).child(detail))
-    }
-
-    fn dialog(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(690.))
-                    .h_full()
-                    .bg(rgb(0x192a2b))
-                    .rounded_xl()
-                    .p_5()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::BOLD)
-                            .child("Camera settings"),
-                    )
-                    .child(div().text_sm().text_color(rgb(MUTED)).child(
-                        "Choose a value to change it. Close without saving to discard edits.",
-                    ))
-                    .child(
-                        div()
-                            .id("choices")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .children(
-                                self.settings
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(row, setting)| self.setting_row(row, setting, cx)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(self.button(Action::Cancel, cx))
-                            .child(self.button(Action::Save, cx)),
-                    ),
-            )
-    }
-
-    fn setting_row(
-        &self,
-        row: usize,
-        setting: &Setting,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let changed = setting.selected != setting.original;
-        div()
-            .flex()
-            .flex_col()
-            .py_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(rgb(0x354748))
-            .child(
-                div()
-                    .text_sm()
-                    .child(setting.label.clone())
-                    .when(changed, |label| {
-                        label.text_color(rgb(MINT)).child("   • edited")
-                    }),
-            )
-            .child(div().flex().flex_wrap().gap_2().children(
-                setting.choices.iter().enumerate().map(|(index, name)| {
-                    let selected = setting.selected == index;
-                    div()
-                        .id(("option", row * 65536 + index))
-                        .text_sm()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(if selected { MINT } else { 0x314344 }))
-                        .text_color(rgb(if selected { INK } else { 0xe7f0ee }))
-                        .child(name.clone())
-                        .when(!self.activity.busy, |option| {
-                            option
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if !view.activity.busy {
-                                        view.settings[row].selected = index;
-                                        cx.notify();
-                                    }
-                                }))
-                        })
-                }),
-            ))
+        Empty::new().header(
+            EmptyHeader::new()
+                .title(EmptyTitle::new().child(heading))
+                .description(EmptyDescription::new().child(detail)),
+        )
     }
 }
 
-fn tile(file: &Entry, index: usize) -> impl IntoElement + use<> {
-    let (label, color) = match file.state {
-        State::Local => ("Saved locally", MINT),
-        State::Remote => ("Camera only", 0xf7cb84),
-        State::Conflict => ("Local conflict", 0xff9f95),
+fn command_icon(action: Action) -> Option<IconName> {
+    Some(match action {
+        Action::Live => IconName::Play,
+
+        Action::Browse => IconName::FolderOpen,
+        Action::Sync => IconName::ArrowDown,
+        Action::Previous => IconName::ChevronLeft,
+        Action::Next => IconName::ChevronRight,
+        _ => return None,
+    })
+}
+
+fn tile(file: &Entry, cx: &App) -> impl IntoElement + use<> {
+    let (tag, label) = match file.state {
+        State::Local => (Tag::secondary(), "Saved locally"),
+        State::Remote => (Tag::secondary(), "Camera only"),
+        State::Conflict => (Tag::danger(), "Local conflict"),
     };
-    let path = file.destination.clone();
-    let size = file
-        .size
-        .map(|bytes| match bytes {
-            0..1000 => format!("{bytes} B"),
-            1000..1_000_000 => format!("{} KB", bytes / 1000),
-            _ => format!("{:.1} MB", bytes as f64 / 1e6),
-        })
-        .unwrap_or_default();
-    let preview = div()
-        .h(px(120.))
+    let bytes = file.size.map(format_size).unwrap_or_default();
+    div().w(relative(0.25)).min_w_0().px_1().child(
+        v_flex()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(preview(file, cx))
+            .child(
+                v_flex()
+                    .p_2()
+                    .gap_2()
+                    .child(div().text_sm().truncate().child(file.name.clone()))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .gap_2()
+                            .child(tag.xsmall().child(label))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(bytes),
+                            ),
+                    )
+                    .when(file.state == State::Local, |tile| {
+                        let path = file.destination.clone();
+                        tile.child(
+                            Button::new(format!("reveal-{}", file.name))
+                                .small()
+                                .ghost()
+                                .icon(IconName::FolderOpen)
+                                .label("Show in folder")
+                                .accessibility_label(format!("Show {} in folder", file.name))
+                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                        )
+                    }),
+            ),
+    )
+}
+
+fn preview(file: &Entry, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .h_32()
         .w_full()
         .flex()
         .justify_center()
         .items_center()
-        .bg(rgb(0x0b1415))
+        .rounded_t(cx.theme().radius)
+        .overflow_hidden()
+        .bg(cx.theme().muted)
         .text_sm()
-        .text_color(rgb(MUTED));
-    let preview = match file.thumbnail.as_ref() {
-        Some(image) => preview.child(
-            img(image.clone())
-                .size_full()
-                .object_fit(ObjectFit::Contain),
-        ),
-        None => preview.child("Preview unavailable"),
-    };
-    div().w(relative(0.25)).px_1().child(
-        div()
-            .id(("file", index))
-            .rounded_lg()
-            .overflow_hidden()
-            .bg(rgb(0x1d2f30))
-            .when(file.state == State::Local, |card| {
-                card.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x334949)))
-                    .on_click(move |_, _, cx| cx.reveal_path(&path))
-            })
-            .child(preview)
-            .child(
-                div()
-                    .p_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_sm().truncate().child(file.name.clone()))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(div().text_color(rgb(color)).child(label))
-                            .child(size),
-                    ),
+        .text_color(cx.theme().muted_foreground)
+        .map(|preview| match &file.thumbnail {
+            Some(image) => preview.child(
+                img(image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
             ),
-    )
+            None => preview.child("Preview unavailable"),
+        })
+}
+
+fn format_size(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} B"),
+        1000..1_000_000 => format!("{} KB", bytes / 1000),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
 }

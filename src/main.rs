@@ -176,10 +176,7 @@ fn setup(args: &WakeArgs, mut output: impl Write) -> Result<()> {
     if let Some(address) = details.address {
         writeln!(output, "Camera IP address: {address}")?;
     }
-    let path = Config {
-        bluetooth_mac: Some(mac),
-    }
-    .save()?;
+    let path = Config::update(|config| config.bluetooth_mac = Some(mac))?;
     writeln!(output, "Saved the Bluetooth MAC to {}", path.display())?;
     Ok(())
 }

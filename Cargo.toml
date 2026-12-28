@@ -6,6 +6,7 @@ description = "Download recordings from a Ceyomur CY95 trail camera"
 
 [features]
 gui = ["dep:gpui-kit", "dep:async-channel"]
+gui-test = ["gui", "gpui-kit/test-support"]
 
 [dependencies]
 async-channel = { version = "2", optional = true }

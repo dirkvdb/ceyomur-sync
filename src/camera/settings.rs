@@ -31,6 +31,32 @@ pub(crate) struct Setting {
     indices: Vec<u16>,
 }
 
+#[cfg(feature = "gui")]
+impl Setting {
+    pub(crate) fn command(&self) -> &'static str {
+        self.command
+    }
+
+    pub(crate) fn options(&self) -> impl Iterator<Item = (u16, &str)> {
+        self.indices
+            .iter()
+            .copied()
+            .zip(self.choices.iter().map(String::as_str))
+    }
+}
+
+#[cfg(all(test, feature = "gui-test"))]
+pub(crate) fn sample_setting() -> Setting {
+    Setting {
+        label: "Record audio".into(),
+        choices: vec!["Off".into(), "On".into()],
+        selected: 0,
+        original: 0,
+        command: "2007",
+        indices: vec![0, 1],
+    }
+}
+
 pub(crate) fn load(address: SocketAddrV4) -> Result<Vec<Setting>> {
     let agent = camera_agent(Duration::from_secs(10));
     read_settings(&mut |query| read_command(&agent, address, query))

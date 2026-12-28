@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 use async_channel::Sender;
 
-use super::{Action, Event, local};
+use super::{Action, Event, activity::Connection, local};
 use crate::camera::{
     self,
     gallery::{self, Entry, PAGE_SIZE, State},
@@ -35,17 +35,28 @@ impl Job {
     }
 
     fn run(&self) -> Result<String> {
-        let camera = self.args.camera.clone();
         match self.action {
             Action::Local => return self.list_local(),
             Action::Scan | Action::Sync => return self.list_camera(),
-            Action::Setup => setup(&camera.wake, std::io::sink()),
-            Action::Clock => camera.on_wifi(camera::set_date_time),
-            Action::Live => camera.on_wifi(camera::live_view),
-            Action::Settings | Action::Save => camera.on_wifi(|address| self.settings_at(address)),
+            Action::Setup => setup(&self.args.camera.wake, std::io::sink()),
+            Action::Clock => self.on_wifi(camera::set_date_time),
+            Action::Live => self.on_wifi(camera::live_view),
+            Action::Settings | Action::Save => self.on_wifi(|address| self.settings_at(address)),
             _ => unreachable!("local UI controls are handled by the view"),
         }?;
         Ok(format!("{} complete", self.action.label()))
+    }
+
+    fn on_wifi(&self, operation: impl FnOnce(std::net::SocketAddrV4) -> Result<()>) -> Result<()> {
+        self.events
+            .send_blocking(Event::Connection(Connection::Connecting))?;
+        self.args.camera.clone().on_wifi(|address| {
+            self.events
+                .send_blocking(Event::Connection(Connection::Connected))?;
+            let result = operation(address);
+            let _ = self.events.try_send(Event::Connection(Connection::Idle));
+            result
+        })
     }
 
     fn settings_at(&self, address: std::net::SocketAddrV4) -> Result<()> {
@@ -66,7 +77,7 @@ impl Job {
         let mut total = 0;
         let output = &self.args.output;
         let cache = tempfile::tempdir()?;
-        self.args.camera.clone().on_wifi(|address| {
+        self.on_wifi(|address| {
             if self.action == Action::Sync {
                 std::fs::create_dir_all(output)?;
                 camera::sync(address, output, &Progress::new())?;
