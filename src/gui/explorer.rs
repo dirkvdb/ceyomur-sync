@@ -1,5 +1,8 @@
-use super::{Action, Dashboard, Entry, Panel, activity::Connection, local, playback};
-use crate::camera::gallery::{PAGE_SIZE, State};
+use super::{
+    Action, Dashboard, Entry, Panel, activity::Connection, local, playback,
+    previews::VisiblePreviews,
+};
+use crate::camera::gallery::{Preview, State};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
@@ -8,13 +11,18 @@ use gpui_kit::component::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     menu::{DropdownMenu, PopupMenuItem},
+    scroll::Scrollbar,
     spinner::Spinner,
     status_bar::StatusBar,
     tag::Tag,
     tooltip::Tooltip,
     v_flex,
 };
-use gpui_kit::{App, Context, ObjectFit, Role, Window, div, img, prelude::*, relative};
+use gpui_kit::{
+    App, Context, ObjectFit, Role, Window, div, img, prelude::*, relative, uniform_list,
+};
+
+pub(super) const COLUMNS: usize = 4;
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -213,24 +221,57 @@ impl Dashboard {
             .child(
                 v_flex()
                     .id("files")
+                    .test_support()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .gap_2()
-                    .when(self.library.entries.is_empty(), |grid| {
-                        grid.child(self.empty())
-                    })
-                    .children(self.library.entries.chunks(4).map(|files| {
-                        h_flex()
-                            .items_start()
-                            .children(files.iter().map(|file| tile(file, self.activity.busy, cx)))
-                    })),
+                    .map(|body| {
+                        if self.library.entries.is_empty() {
+                            body.child(self.empty())
+                        } else {
+                            body.child(self.gallery_rows(cx))
+                                .child(Scrollbar::vertical(&self.library.scroll))
+                        }
+                    }),
             )
+    }
+
+    fn gallery_rows(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        uniform_list(
+            "file-rows",
+            self.library.entries.len().div_ceil(COLUMNS),
+            cx.processor(|view, range: std::ops::Range<usize>, _, cx| {
+                view.library
+                    .entries
+                    .chunks(COLUMNS)
+                    .skip(range.start)
+                    .take(range.len())
+                    .map(|files| {
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .pb_2()
+                            .children(files.iter().map(|file| {
+                                tile(
+                                    file,
+                                    view.activity.busy,
+                                    view.activity.session.is_some(),
+                                    cx,
+                                )
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.library.scroll)
+        .with_decoration(VisiblePreviews(cx.weak_entity()))
+        .flex_1()
+        .min_h_0()
+        .pr_2()
     }
 
     fn gallery_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lib = &self.library;
-        let pages = lib.total.div_ceil(PAGE_SIZE);
         let source = if lib.local {
             "This computer"
         } else {
@@ -248,17 +289,8 @@ impl Dashboard {
                     .flex_1()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("{source} · {} files", lib.total)),
+                    .child(format!("{source} · {} files", lib.entries.len())),
             )
-            .when(lib.page > 0, |bar| {
-                bar.child(self.button(Action::Previous, cx))
-            })
-            .when(pages > 1, |bar| {
-                bar.child(format!("{} / {pages}", lib.page + 1))
-            })
-            .when(lib.page + 1 < pages, |bar| {
-                bar.child(self.button(Action::Next, cx))
-            })
             .child(self.button(Action::Sync, cx).outline())
     }
 
@@ -295,13 +327,11 @@ fn command_icon(action: Action) -> Option<IconName> {
     Some(match action {
         Action::Live => IconName::Play,
         Action::Sync => IconName::ArrowDown,
-        Action::Previous => IconName::ChevronLeft,
-        Action::Next => IconName::ChevronRight,
         _ => return None,
     })
 }
 
-fn tile(file: &Entry, busy: bool, cx: &App) -> impl IntoElement + use<> {
+fn tile(file: &Entry, busy: bool, connected: bool, cx: &App) -> impl IntoElement + use<> {
     let (tag, label) = match file.state {
         State::Local => (Tag::secondary(), "Local"),
         State::Remote => (Tag::secondary(), "Camera only"),
@@ -313,7 +343,7 @@ fn tile(file: &Entry, busy: bool, cx: &App) -> impl IntoElement + use<> {
             .rounded(cx.theme().radius)
             .border_1()
             .border_color(cx.theme().border)
-            .child(preview(file, cx))
+            .child(preview(&file.preview, connected, cx))
             .child(
                 v_flex()
                     .p_2()
@@ -356,7 +386,7 @@ fn play_button(file: &Entry, busy: bool) -> Button {
         .on_click(move |_, window, cx| playback::open(&path, window, cx))
 }
 
-fn preview(file: &Entry, cx: &App) -> impl IntoElement + use<> {
+fn preview(image: &Preview, connected: bool, cx: &App) -> impl IntoElement + use<> {
     div()
         .h_32()
         .w_full()
@@ -368,24 +398,24 @@ fn preview(file: &Entry, cx: &App) -> impl IntoElement + use<> {
         .bg(cx.theme().muted)
         .text_sm()
         .text_color(cx.theme().muted_foreground)
-        .map(|preview| match &file.thumbnail {
-            Some(image) => preview.child(
-                img(image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            ),
-            None => preview.child("Preview unavailable"),
+        .map(|preview| match image {
+            Preview::Ready(path) => {
+                preview.child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
+            }
+            Preview::Local => preview.child("Loading preview…"),
+            Preview::Remote(_) if connected => preview.child("Loading preview…"),
+            _ => preview.child("Preview unavailable"),
         })
 }
 
 #[cfg(all(test, feature = "gui-test"))]
 #[gpui_kit::test]
-async fn only_saved_movies_open_playback_and_escape_dismisses_errors(
+async fn gallery_scrolls_to_later_movies_and_preserves_playback_controls(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use crate::Args;
     use clap::Parser;
-    use gpui_kit::{component::WindowExt, test::TestWindowExt};
+    use gpui_kit::{ScrollDelta, component::WindowExt, point, px, test::TestWindowExt};
 
     let folder = tempfile::tempdir().unwrap();
     let entries = [
@@ -394,13 +424,18 @@ async fn only_saved_movies_open_playback_and_escape_dismisses_errors(
         ("remote.mp4", State::Remote),
         ("conflict.mov", State::Conflict),
     ]
+    .into_iter()
+    .map(|(name, state)| (name.to_owned(), state))
+    .chain((4..31).map(|i| (format!("photo-{i}.jpg"), State::Local)))
+    .chain([("last.MP4".into(), State::Local)])
     .map(|(name, state)| Entry {
-        name: name.into(),
-        destination: folder.path().join(name),
-        thumbnail: None,
+        destination: folder.path().join(&name),
+        name,
+        preview: Preview::Unavailable,
         state,
         size: None,
-    });
+    })
+    .collect();
     let play = |name| format!("play-{}", folder.path().join(name).display());
     cx.update(gpui_kit::init);
     let (window, _) = cx
@@ -415,8 +450,8 @@ async fn only_saved_movies_open_playback_and_escape_dismisses_errors(
                     page: Default::default(),
                     preference_error: None,
                     library: super::Library {
-                        total: entries.len(),
-                        entries: entries.into(),
+                        entries,
+                        local: true,
                         ..Default::default()
                     },
                     settings: Vec::new(),
@@ -439,6 +474,18 @@ async fn only_saved_movies_open_playback_and_escape_dismisses_errors(
             window.find(play("missing.MP4")).label(),
             Some("Play missing.MP4")
         );
+        let toolbar = ("command", Action::Local as usize);
+        let toolbar_bounds = window.find(toolbar).bounds();
+        assert!(
+            !window
+                .try_find(play("last.MP4"))
+                .is_some_and(|button| button.visible())
+        );
+        window.scroll("files", ScrollDelta::Pixels(point(px(0.), px(-2400.))), cx);
+        assert!(window.find(play("last.MP4")).visible());
+        assert_eq!(window.find(toolbar).bounds(), toolbar_bounds);
+        window.scroll("files", ScrollDelta::Pixels(point(px(0.), px(2400.))), cx);
+        assert!(window.find(play("missing.MP4")).visible());
         window.click(play("missing.MP4"), cx);
         assert!(window.has_active_dialog(cx));
     })

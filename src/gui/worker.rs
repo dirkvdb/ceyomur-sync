@@ -1,7 +1,8 @@
 use std::{
     io::{self, Read, Write},
     net::SocketAddrV4,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,7 +17,7 @@ use super::{
 };
 use crate::camera::{
     self,
-    gallery::{self, Entry, PAGE_SIZE, State},
+    gallery::{self, Entry, Preview, State},
     settings::{self, Setting},
 };
 use crate::{
@@ -32,7 +33,15 @@ pub(super) struct Job {
     pub args: Args,
     pub events: Sender<Event>,
     pub settings: Vec<Setting>,
-    pub page: usize,
+}
+
+pub(super) enum SessionRequest {
+    Job(Box<Job>),
+    Preview {
+        path: String,
+        cache: Arc<tempfile::TempDir>,
+        reply: Sender<Option<PathBuf>>,
+    },
 }
 
 impl Job {
@@ -88,7 +97,7 @@ impl Job {
     fn run_connected(&self, address: SocketAddrV4) -> Result<String> {
         match self.action {
             Action::Local => return self.list_local(),
-            Action::Scan | Action::Sync => return self.list_camera(address),
+            Action::Sync => return self.list_camera(address),
             Action::Clock => camera::set_date_time(address),
             Action::Live => {
                 let (frames, preview) = async_channel::bounded(1);
@@ -107,8 +116,16 @@ impl Job {
         self.events.send_blocking(Event::Session(session))?;
         self.complete(Ok(listing));
         // Keep the Bluetooth link and Wi-Fi guard alive until the UI closes the channel.
-        while let Ok(job) = jobs.recv_blocking() {
-            job.complete(job.run_connected(address));
+        while let Ok(request) = jobs.recv_blocking() {
+            match request {
+                SessionRequest::Job(job) => job.complete(job.run_connected(address)),
+                SessionRequest::Preview { path, cache, reply } => {
+                    if !reply.is_closed() {
+                        let preview = gallery::remote_thumbnail(address, &path, cache.path()).ok();
+                        let _ = reply.try_send(preview);
+                    }
+                }
+            }
         }
         Ok("Camera disconnected".into())
     }
@@ -129,16 +146,11 @@ impl Job {
 
     fn list_camera(&self, address: SocketAddrV4) -> Result<String> {
         let output = &self.args.output;
-        let cache = tempfile::tempdir()?;
         if self.action == Action::Sync {
             std::fs::create_dir_all(output)?;
             camera::sync(address, output, self)?;
         }
-        let total = gallery::list(address, output, self.page, cache.path(), |entry| {
-            let _ = self.events.try_send(Event::File(entry));
-        })?;
-        self.events.send_blocking(Event::Listed(total, cache))?;
-        Ok(format!("{total} files on camera"))
+        self.listed(gallery::list(address, output)?, "camera")
     }
 
     fn transfer_state(&self, index: usize, state: FileState) {
@@ -149,14 +161,17 @@ impl Job {
 
     fn list_local(&self) -> Result<String> {
         let files = local::files(&self.args.output)?;
-        let cache = tempfile::tempdir()?;
-        for path in files.iter().skip(self.page * PAGE_SIZE).take(PAGE_SIZE) {
-            self.events
-                .send_blocking(Event::File(local_entry(path, cache.path())))?;
-        }
+        self.listed(
+            files.iter().map(|path| local_entry(path)).collect(),
+            "this computer",
+        )
+    }
+
+    fn listed(&self, entries: Vec<Entry>, source: &str) -> Result<String> {
+        let count = entries.len();
         self.events
-            .send_blocking(Event::Listed(files.len(), cache))?;
-        Ok(format!("{} files on this computer", files.len()))
+            .send_blocking(Event::Listed(entries, tempfile::tempdir()?))?;
+        Ok(format!("{count} files on {source}"))
     }
 }
 
@@ -207,7 +222,7 @@ impl TransferProgress for &Job {
 }
 
 #[test]
-fn camera_session_serves_another_page_until_disconnected() {
+fn camera_session_serves_local_requests_until_disconnected() {
     use clap::Parser;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{SocketAddr, TcpListener};
@@ -217,40 +232,52 @@ fn camera_session_serves_another_page_until_disconnected() {
         unreachable!()
     };
     let camera = std::thread::spawn(move || {
-        for _ in 0..2 {
-            let (mut client, _) = server.accept().unwrap();
-            for header in BufReader::new(&client).lines() {
-                if header.unwrap().is_empty() {
-                    break;
-                }
+        let (mut client, _) = server.accept().unwrap();
+        for header in BufReader::new(&client).lines() {
+            if header.unwrap().is_empty() {
+                break;
             }
-            write!(
-                client,
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 7\r\n\r\n<LIST/>"
-            )
-            .unwrap();
         }
+        write!(
+            client,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 7\r\n\r\n<LIST/>"
+        )
+        .unwrap();
     });
     let (events, received) = async_channel::unbounded();
-    let job = |action, page| Job {
+    let output = tempfile::tempdir().unwrap();
+    let dcim = output.path().join("DCIM");
+    std::fs::create_dir(&dcim).unwrap();
+    for index in 0..16 {
+        std::fs::write(dcim.join(format!("{index:02}.MP4")), []).unwrap();
+    }
+    let job = |action| Job {
         action,
-        page,
-        args: Args::parse_from(["test"]),
+        args: Args::parse_from(["test", output.path().to_str().unwrap()]),
         settings: Vec::new(),
         events: events.clone(),
     };
-    let connect = job(Action::Connect, 0);
+    let connect = job(Action::Connect);
     let worker = std::thread::spawn(move || {
         let result = connect.session(address);
         connect.complete(result);
     });
-    assert!(matches!(received.recv_blocking(), Ok(Event::Listed(0, _))));
+    assert!(
+        matches!(received.recv_blocking(), Ok(Event::Listed(entries, _)) if entries.is_empty())
+    );
     let Ok(Event::Session(session)) = received.recv_blocking() else {
         panic!("expected a session")
     };
     assert!(matches!(received.recv_blocking(), Ok(Event::Done(Ok(_)))));
-    session.try_send(job(Action::Scan, 1)).unwrap();
-    assert!(matches!(received.recv_blocking(), Ok(Event::Listed(0, _))));
+    session
+        .try_send(SessionRequest::Job(Box::new(job(Action::Local))))
+        .unwrap();
+    let Ok(Event::Listed(entries, _)) = received.recv_blocking() else {
+        panic!("expected a local listing");
+    };
+    assert_eq!(entries.len(), 16);
+    assert_eq!(entries[0].name, "15.MP4");
+    assert!(entries.iter().all(|entry| entry.preview == Preview::Local));
     assert!(matches!(received.recv_blocking(), Ok(Event::Done(Ok(_)))));
     session.close();
     worker.join().unwrap();
@@ -281,7 +308,6 @@ fn sync_reports_pending_files_and_bytes_before_finishing_each_download() {
         args: Args::parse_from(["test", output.path().to_str().unwrap()]),
         events,
         settings: Vec::new(),
-        page: 0,
     };
     let worker = thread::spawn(move || camera::sync(address, &job.args.output, &job));
     let next = || {
@@ -381,7 +407,7 @@ fn serve_sync_recordings(server: &std::net::TcpListener, chunks: &std::sync::mps
     }
 }
 
-fn local_entry(path: &Path, cache: &Path) -> Entry {
+fn local_entry(path: &Path) -> Entry {
     Entry {
         name: path
             .file_name()
@@ -390,7 +416,7 @@ fn local_entry(path: &Path, cache: &Path) -> Entry {
             .into_owned(),
         destination: path.to_owned(),
         size: path.metadata().ok().map(|m| m.len()),
-        thumbnail: gallery::local_thumbnail(path, cache),
+        preview: Preview::Local,
         state: State::Local,
     }
 }

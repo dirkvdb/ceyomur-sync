@@ -168,7 +168,7 @@ impl Dashboard {
 async fn sync_shows_file_progress_and_keeps_transfers_accessible_while_busy(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    use super::{Event, Panel};
+    use super::{Event, Panel, worker::SessionRequest};
     use crate::Args;
     use clap::Parser;
     use gpui_kit::test::TestWindowExt;
@@ -208,7 +208,7 @@ async fn sync_shows_file_progress_and_keeps_transfers_accessible_while_busy(
         window.click(button(Action::Sync), cx);
     })
     .unwrap();
-    assert!(matches!(jobs.try_recv(), Ok(job) if job.action == Action::Sync));
+    assert!(matches!(jobs.try_recv(), Ok(SessionRequest::Job(job)) if job.action == Action::Sync));
     events
         .try_send(Event::Transfer(Update::Queue(vec![
             "sample.MP4".into(),

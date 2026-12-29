@@ -7,9 +7,12 @@ mod liveview;
 mod local;
 mod playback;
 mod preferences;
+mod previews;
 mod settings_dialog;
 mod transfers;
 mod worker;
+
+use std::sync::Arc;
 
 use crate::camera::{gallery::Entry, settings::Setting};
 use crate::{Args, Config, config::Preferences};
@@ -18,8 +21,8 @@ use anyhow::{Result, ensure};
 use async_channel::Sender;
 use clap::{ArgMatches, FromArgMatches, parser::ValueSource};
 use gpui_kit::{
-    App, Bounds, Context, PathPromptOptions, Window, WindowBounds, WindowOptions, prelude::*, px,
-    size,
+    App, Bounds, Context, PathPromptOptions, Task, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions, prelude::*, px, size,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -30,13 +33,10 @@ enum Action {
     Live,
     Connect,
     Disconnect,
-    Scan,
     Local,
     Settings,
     Save,
     Browse,
-    Previous,
-    Next,
     Cancel,
     History,
     Transfers,
@@ -47,9 +47,6 @@ impl Action {
         match self {
             Self::Browse => "Change folder…",
             Self::Local => "Local files",
-            Self::Scan => "Load camera page",
-            Self::Previous => "Previous",
-            Self::Next => "Next",
             Self::Cancel => "Back to files",
             Self::History => "Activity",
             Self::Transfers => "Transfers",
@@ -86,11 +83,10 @@ enum Panel {
 
 enum Event {
     Connection(activity::Connection),
-    Session(Sender<worker::Job>),
+    Session(Sender<worker::SessionRequest>),
     Live(async_channel::Receiver<image::Frame>),
     Message(String),
-    File(Entry),
-    Listed(usize, tempfile::TempDir),
+    Listed(Vec<Entry>, tempfile::TempDir),
     Settings(Vec<Setting>),
     Transfer(transfers::Update),
     Done(Result<String, String>),
@@ -112,10 +108,10 @@ impl log::Log for CameraLog {
 #[derive(Default)]
 struct Library {
     entries: Vec<Entry>,
-    page: usize,
-    total: usize,
     local: bool,
-    cache: Option<tempfile::TempDir>,
+    cache: Option<Arc<tempfile::TempDir>>,
+    scroll: UniformListScrollHandle,
+    preview_task: Option<Task<()>>,
 }
 
 struct Dashboard {
@@ -189,10 +185,13 @@ impl Dashboard {
             Event::Connection(state) => self.activity.set_connection(state),
             Event::Session(session) => self.activity.session = Some(session),
             Event::Live(frames) => self.activity.live = Some(frames),
-            Event::File(entry) => self.library.entries.push(entry),
-            Event::Listed(count, cache) => {
-                self.library.total = count;
-                self.library.cache = Some(cache);
+            Event::Listed(entries, cache) => {
+                self.library = Library {
+                    entries,
+                    local: self.library.local,
+                    cache: Some(Arc::new(cache)),
+                    ..Default::default()
+                };
             }
             Event::Settings(values) => self.settings = values,
             Event::Message(line) => self.activity.push(line),
@@ -202,9 +201,6 @@ impl Dashboard {
     }
 
     fn finish_operation(&mut self, result: Result<String, String>) {
-        if result.is_err() && self.library.cache.is_none() {
-            self.library.entries.clear();
-        }
         self.activity.finish(result);
         self.camera = camera_label(&self.args);
     }
@@ -238,36 +234,20 @@ impl Dashboard {
             Action::History => self.panel = Panel::History,
             Action::Transfers => self.panel = Panel::Transfers,
             Action::Cancel => self.panel = Panel::Files,
-            Action::Previous | Action::Next => self.change_page(action),
-            _ => self.run(action, 0),
+            _ => self.run(action),
         }
     }
 
-    fn change_page(&mut self, action: Action) {
-        let page = if action == Action::Previous {
-            self.library.page.saturating_sub(1)
-        } else {
-            self.library.page + 1
-        };
-        let source = if self.library.local {
-            Action::Local
-        } else {
-            Action::Scan
-        };
-        self.run(source, page);
-    }
-
-    fn run(&mut self, action: Action, page: usize) {
+    fn run(&mut self, action: Action) {
         if !self.activity.begin(action.label()) {
             return;
         }
         if matches!(
             action,
-            Action::Local | Action::Connect | Action::Scan | Action::Sync | Action::Setup
+            Action::Local | Action::Connect | Action::Sync | Action::Setup
         ) {
             self.panel = Panel::Files;
             self.library = Library {
-                page,
                 local: action == Action::Local,
                 ..Default::default()
             };
@@ -278,13 +258,15 @@ impl Dashboard {
         }
         let job = worker::Job {
             action,
-            page,
             args: self.args.clone(),
             settings: self.settings.clone(),
             events: self.events.clone(),
         };
         if let Some(session) = &self.activity.session {
-            if session.try_send(job).is_err() {
+            if session
+                .try_send(worker::SessionRequest::Job(Box::new(job)))
+                .is_err()
+            {
                 self.activity.session = None;
                 self.activity
                     .finish(Err("Camera session ended. Connect again.".into()));
@@ -316,7 +298,7 @@ impl Dashboard {
                         };
                         if view.save_preferences(next) {
                             view.args.output = path;
-                            view.run(Action::Local, 0);
+                            view.run(Action::Local);
                         }
                     }
                     Ok(Ok(None)) => return,
@@ -387,7 +369,7 @@ pub(super) fn open(matches: &ArgMatches) -> Result<()> {
                         library: Library::default(),
                     };
                     view.initialize_preferences(window, cx);
-                    view.run(view.preferences.startup_action(), 0);
+                    view.run(view.preferences.startup_action());
                     view
                 });
                 let weak = view.downgrade();
@@ -425,7 +407,7 @@ fn saved_destination_only_replaces_the_default_output() {
 }
 
 #[test]
-fn errors_clear_only_partial_listings() {
+fn errors_from_other_commands_leave_the_current_listing_in_place() {
     use clap::Parser;
 
     let mut view = Dashboard {
@@ -444,16 +426,14 @@ fn errors_clear_only_partial_listings() {
         name: "photo.jpg".into(),
         destination: "photo.jpg".into(),
         size: None,
-        thumbnail: None,
+        preview: Default::default(),
         state: crate::camera::gallery::State::Remote,
     };
-    view.receive(Event::File(entry.clone()));
-    view.receive(Event::Done(Err("scan failed".into())));
-    assert!(view.library.entries.is_empty());
-
-    view.receive(Event::File(entry.clone()));
-    view.receive(Event::Listed(1, tempfile::tempdir().unwrap()));
-    view.receive(Event::Done(Ok("scan complete".into())));
+    view.receive(Event::Listed(
+        vec![entry.clone()],
+        tempfile::tempdir().unwrap(),
+    ));
+    view.receive(Event::Done(Ok("listing complete".into())));
     view.receive(Event::Done(Err("clock failed".into())));
     assert_eq!(view.library.entries, [entry]);
 }

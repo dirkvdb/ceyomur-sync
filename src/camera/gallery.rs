@@ -8,12 +8,19 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use percent_encoding::utf8_percent_encode;
 use roxmltree::Document;
-use ureq::Agent;
 
 use super::{PATH_SEGMENT, Recording, camera_agent, field, get};
 
-pub(crate) const PAGE_SIZE: usize = 12;
 const PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Preview {
+    Local,
+    Remote(String),
+    Ready(PathBuf),
+    #[default]
+    Unavailable,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum State {
@@ -27,7 +34,7 @@ pub(crate) struct Entry {
     pub name: String,
     pub destination: PathBuf,
     pub size: Option<u64>,
-    pub thumbnail: Option<PathBuf>,
+    pub preview: Preview,
     pub state: State,
 }
 
@@ -39,27 +46,26 @@ impl Entry {
             Ok(false) => State::Remote,
             Err(_) => State::Conflict,
         };
+        let name = file
+            .path
+            .last()
+            .copied()
+            .context("missing recording path")?;
         Ok(Self {
-            name: file
-                .path
-                .last()
-                .context("missing recording path")?
-                .to_string(),
+            name: name.to_owned(),
             destination,
             size: file.size,
-            thumbnail: None,
+            preview: match state {
+                State::Local => Preview::Local,
+                State::Remote => Preview::Remote(preview_path(file, name)),
+                State::Conflict => Preview::Unavailable,
+            },
             state,
         })
     }
 }
 
-pub(crate) fn list(
-    address: SocketAddrV4,
-    output: &Path,
-    page: usize,
-    cache: &Path,
-    mut emit: impl FnMut(Entry),
-) -> Result<usize> {
+pub(crate) fn list(address: SocketAddrV4, output: &Path) -> Result<Vec<Entry>> {
     let agent = camera_agent(Duration::from_secs(30));
     let base = format!("http://{address}");
     let xml = get(&agent, &format!("{base}/?custom=1&cmd=3015"))?
@@ -69,55 +75,54 @@ pub(crate) fn list(
         .read_to_string()
         .context("reading the camera file list")?;
     let doc = Document::parse(&xml).context("parsing the camera file list")?;
-    let (total, files) = recordings(&doc, page)?;
-    for file in files {
-        let mut entry = Entry::inspect(&file, output)?;
-        entry.thumbnail = match entry.state {
-            State::Local => local_thumbnail(&entry.destination, cache),
-            State::Remote => remote_thumbnail(&agent, &base, &file, cache).ok(),
-            State::Conflict => None,
-        };
-        emit(entry);
-    }
-    Ok(total)
+    entries(&doc, output)
 }
 
-fn recordings<'a>(doc: &'a Document<'_>, page: usize) -> Result<(usize, Vec<Recording<'a>>)> {
+fn entries(doc: &Document<'_>, output: &Path) -> Result<Vec<Entry>> {
     let root = doc.root_element();
     if let Some(status) = field(root, "Status") {
         ensure!(status == "0", "camera returned file-list status {status}");
     }
-    let files = root.descendants().filter(|node| node.has_tag_name("File"));
-    let total = files.clone().count();
+    let mut files = root
+        .descendants()
+        .filter(|node| node.has_tag_name("File"))
+        .peekable();
     ensure!(
-        total > 0 || root.has_tag_name("LIST"),
+        files.peek().is_some() || root.has_tag_name("LIST"),
         "unrecognized camera file list"
     );
-    let entries = files
-        .skip(page.saturating_mul(PAGE_SIZE))
-        .take(PAGE_SIZE)
-        .map(Recording::from_entry)
-        .collect::<Result<_>>()?;
-    Ok((total, entries))
+    files
+        .map(|node| Entry::inspect(&Recording::from_entry(node)?, output))
+        .collect()
 }
 
-fn remote_thumbnail(
-    agent: &Agent,
-    base: &str,
-    file: &Recording<'_>,
-    cache: &Path,
-) -> Result<PathBuf> {
-    let name = file.path.last().context("missing recording path")?;
-    let mut url = base.to_owned();
+fn preview_path(file: &Recording<'_>, name: &str) -> String {
+    let mut path = String::new();
     for segment in &file.path {
-        url.push('/');
-        url.extend(utf8_percent_encode(segment, PATH_SEGMENT));
+        path.push('/');
+        path.extend(utf8_percent_encode(segment, PATH_SEGMENT));
     }
     // Wildlife Cam's PlaybackActivity treats A.JPG as an existing preview.
     if !name.contains("A.JPG") {
-        url.push_str("?custom=1&cmd=4001");
+        path.push_str("?custom=1&cmd=4001");
     }
-    let response = get(agent, &url)?;
+    path
+}
+
+pub(crate) fn remote_thumbnail(address: SocketAddrV4, path: &str, cache: &Path) -> Result<PathBuf> {
+    // Previews share the session worker with camera commands, so keep failures short.
+    let agent = camera_agent(Duration::from_secs(30));
+    let response = agent
+        .get(format!("http://{address}{path}"))
+        .config()
+        .timeout_global(Some(Duration::from_secs(3)))
+        .build()
+        .call()?;
+    ensure!(
+        response.status() == 200,
+        "unexpected thumbnail status {}",
+        response.status()
+    );
     // Bound the read in case the camera ignores the query and returns a movie.
     let mut reader = response.into_body().into_reader().take(PREVIEW_BYTES);
     let mut input = tempfile::tempfile_in(cache)?;
@@ -200,7 +205,7 @@ mod tests {
                     }
                 }
                 let body = if i == 0 {
-                    "<LIST><File><NAME>clip 1.MP4</NAME></File><File><NAME>photo.JPG</NAME></File><File><NAME>001A.JPG</NAME></File></LIST>"
+                    r"<LIST><File><NAME>clip 1.MP4</NAME></File><File><NAME>photo.JPG</NAME></File><File><NAME>001a.jpg</NAME><FPATH>A:\DCIM\MOVIE\001A.JPG</FPATH></File></LIST>"
                 } else {
                     ""
                 };
@@ -214,10 +219,14 @@ mod tests {
             send.send(requests).unwrap();
         });
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(
-            list(address, root.path(), 0, root.path(), |_| {}).unwrap(),
-            3
-        );
+        let entries = list(address, root.path()).unwrap();
+        assert_eq!(entries.len(), 3);
+        for entry in entries {
+            let Preview::Remote(path) = entry.preview else {
+                panic!("expected a remote preview");
+            };
+            assert!(remote_thumbnail(address, &path, root.path()).is_err());
+        }
         assert_eq!(
             received.recv_timeout(Duration::from_secs(3)).unwrap(),
             [
@@ -249,17 +258,16 @@ mod tests {
     }
 
     #[test]
-    fn pages_camera_xml_and_counts_all_files() {
+    fn lists_every_camera_file_in_order() {
+        let root = tempfile::tempdir().unwrap();
         let files = "<File><NAME>clip.AVI</NAME></File>".repeat(12);
         let xml = format!("<LIST>{files}<File><NAME>end.JPG</NAME></File></LIST>");
         let doc = Document::parse(&xml).unwrap();
-        let (total, files) = recordings(&doc, 1).unwrap();
-        assert_eq!(total, 13);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].path.last(), Some(&"end.JPG"));
-        assert!(recordings(&doc, usize::MAX).unwrap().1.is_empty());
+        let files = entries(&doc, root.path()).unwrap();
+        assert_eq!(files.len(), 13);
+        assert_eq!(files.last().unwrap().name, "end.JPG");
         for xml in ["<LIST><Status>1</Status></LIST>", "<Other/>"] {
-            assert!(recordings(&Document::parse(xml).unwrap(), 0).is_err());
+            assert!(entries(&Document::parse(xml).unwrap(), root.path()).is_err());
         }
     }
 }

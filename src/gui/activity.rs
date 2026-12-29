@@ -14,7 +14,7 @@ pub(super) enum Connection {
 #[derive(Default)]
 pub(super) struct Activity {
     pub connection: Connection,
-    pub session: Option<async_channel::Sender<super::worker::Job>>,
+    pub session: Option<async_channel::Sender<super::worker::SessionRequest>>,
     pub live: Option<async_channel::Receiver<image::Frame>>,
     pub close_after_disconnect: bool,
     pub busy: bool,
