@@ -32,3 +32,7 @@ tokio = { version = "1", features = ["rt"] }
 toml = "1"
 ureq = { version = "3", default-features = false }
 zbus = "5"
+
+[patch.crates-io]
+# The rav1d 1.1.0 crate omits src/arm/asm-offsets.h; the upstream release contains it.
+rav1d = { git = "https://github.com/memorysafety/rav1d", rev = "782dab2135ea64a057c097088a13eb8ed3cc3320" }
