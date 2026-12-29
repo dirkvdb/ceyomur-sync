@@ -358,6 +358,7 @@ pub(super) fn open(matches: &ArgMatches) -> Result<()> {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            playback::init(cx);
             preferences::load_themes(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

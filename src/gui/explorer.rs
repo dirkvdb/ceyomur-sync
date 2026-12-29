@@ -303,7 +303,7 @@ fn command_icon(action: Action) -> Option<IconName> {
 
 fn tile(file: &Entry, busy: bool, cx: &App) -> impl IntoElement + use<> {
     let (tag, label) = match file.state {
-        State::Local => (Tag::secondary(), "Saved locally"),
+        State::Local => (Tag::secondary(), "Local"),
         State::Remote => (Tag::secondary(), "Camera only"),
         State::Conflict => (Tag::danger(), "Local conflict"),
     };
@@ -325,43 +325,35 @@ fn tile(file: &Entry, busy: bool, cx: &App) -> impl IntoElement + use<> {
                             .gap_2()
                             .child(tag.xsmall().child(label))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(bytes),
+                                h_flex()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(bytes),
+                                    )
+                                    .child(div().size_6().flex_shrink_0().when(
+                                        file.state == State::Local
+                                            && local::playable(&file.destination),
+                                        |slot| slot.child(play_button(file, busy)),
+                                    )),
                             ),
-                    )
-                    .when(file.state == State::Local, |tile| {
-                        tile.child(local_actions(file, busy))
-                    }),
+                    ),
             ),
     )
 }
 
-fn local_actions(file: &Entry, busy: bool) -> impl IntoElement + use<> {
+fn play_button(file: &Entry, busy: bool) -> Button {
     let path = file.destination.clone();
-    let reveal = Button::new(format!("reveal-{}", path.display()))
+    Button::new(format!("play-{}", path.display()))
         .small()
-        .ghost()
-        .icon(IconName::FolderOpen)
-        .accessibility_label(format!("Show {} in folder", file.name))
-        .on_click(move |_, _, cx| cx.reveal_path(&path));
-    let row = h_flex().gap_2();
-    if !local::playable(&file.destination) {
-        return row.child(reveal.label("Show in folder").flex_1());
-    }
-    let path = file.destination.clone();
-    row.child(
-        Button::new(format!("play-{}", path.display()))
-            .small()
-            .flex_1()
-            .icon(IconName::Play)
-            .label("Play…")
-            .accessibility_label(format!("Play {}", file.name))
-            .disabled(busy)
-            .on_click(move |_, window, cx| playback::open(&path, window, cx)),
-    )
-    .child(reveal.tooltip("Show in folder"))
+        .icon(IconName::Play)
+        .accessibility_label(format!("Play {}", file.name))
+        .disabled(busy)
+        .on_click(move |_, window, cx| playback::open(&path, window, cx))
 }
 
 fn preview(file: &Entry, cx: &App) -> impl IntoElement + use<> {
@@ -439,6 +431,14 @@ async fn only_saved_movies_open_playback_and_escape_dismisses_errors(
         for name in ["photo.jpg", "remote.mp4", "conflict.mov"] {
             assert!(window.try_find(play(name)).is_none());
         }
+        for name in ["missing.MP4", "photo.jpg"] {
+            let id = format!("reveal-{}", folder.path().join(name).display());
+            assert!(window.try_find(id).is_none());
+        }
+        assert_eq!(
+            window.find(play("missing.MP4")).label(),
+            Some("Play missing.MP4")
+        );
         window.click(play("missing.MP4"), cx);
         assert!(window.has_active_dialog(cx));
     })
