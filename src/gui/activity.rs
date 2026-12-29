@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use super::transfers::{Transfers, Update};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Connection {
     #[default]
@@ -19,6 +21,7 @@ pub(super) struct Activity {
     pub failed: bool,
     pub status: &'static str,
     pub lines: VecDeque<String>,
+    pub transfers: Option<Transfers>,
 }
 
 impl Activity {
@@ -46,11 +49,25 @@ impl Activity {
         self.lines.truncate(200);
     }
 
+    pub fn update_transfers(&mut self, update: Update) {
+        match update {
+            Update::Queue(names) => self.transfers = Some(Transfers::queued(names)),
+            Update::File(index, state) => {
+                if let Some(transfers) = &mut self.transfers {
+                    transfers.update(index, state);
+                }
+            }
+        }
+    }
+
     pub fn finish(&mut self, result: Result<String, String>) {
         self.live = None;
         self.busy = false;
         self.close_after_disconnect = false;
         self.failed = result.is_err();
+        if let Some(transfers) = &mut self.transfers {
+            transfers.finish();
+        }
         self.connection = if self.session.is_some() {
             Connection::Connected
         } else if self.failed && self.connection == Connection::Connecting {

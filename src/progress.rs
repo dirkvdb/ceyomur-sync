@@ -3,6 +3,20 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kdam::{BarExt, Column, RichProgress, tqdm};
 
+pub(crate) trait TransferProgress {
+    fn queued<'a>(&mut self, _names: impl Iterator<Item = &'a str>) {}
+    fn started(&mut self, _index: usize) {}
+    fn copy(
+        &mut self,
+        index: usize,
+        name: &str,
+        size: Option<u64>,
+        reader: impl Read,
+        writer: impl Write,
+    ) -> io::Result<u64>;
+    fn finished(&mut self, _index: usize, _result: &anyhow::Result<bool>) {}
+}
+
 pub(crate) struct Progress {
     terminal: bool,
     active: Mutex<Option<RichProgress>>,
@@ -16,36 +30,6 @@ impl Progress {
             terminal,
             active: Mutex::new(None),
         }
-    }
-
-    pub(crate) fn copy(
-        &self,
-        name: &str,
-        size: Option<u64>,
-        mut reader: impl Read,
-        mut writer: impl Write,
-    ) -> io::Result<u64> {
-        if !self.terminal {
-            return io::copy(&mut reader, &mut writer);
-        }
-
-        {
-            let mut active = self.lock();
-            let mut bar = transfer_bar(name, size);
-            let _ = bar.refresh();
-            *active = Some(bar);
-        }
-        let result = io::copy(
-            &mut reader,
-            &mut TransferWriter {
-                writer,
-                progress: self,
-            },
-        );
-        if let Some(mut bar) = self.lock().take() {
-            clear_line(&mut bar);
-        }
-        result
     }
 
     pub(crate) fn suspend(&self, log: impl FnOnce()) {
@@ -64,17 +48,54 @@ impl Progress {
     }
 }
 
-struct TransferWriter<'a, W> {
-    writer: W,
-    progress: &'a Progress,
+impl TransferProgress for &Progress {
+    fn copy(
+        &mut self,
+        _index: usize,
+        name: &str,
+        size: Option<u64>,
+        mut reader: impl Read,
+        mut writer: impl Write,
+    ) -> io::Result<u64> {
+        if !self.terminal {
+            return io::copy(&mut reader, &mut writer);
+        }
+
+        {
+            let mut active = self.lock();
+            let mut bar = transfer_bar(name, size);
+            let _ = bar.refresh();
+            *active = Some(bar);
+        }
+        let result = copy_with_progress(reader, writer, |written| {
+            if let Some(bar) = self.lock().as_mut() {
+                let _ = bar.update_to(bar.pb.counter.saturating_add(written));
+            }
+        });
+        if let Some(mut bar) = self.lock().take() {
+            clear_line(&mut bar);
+        }
+        result
+    }
 }
 
-impl<W: Write> Write for TransferWriter<'_, W> {
+pub(crate) fn copy_with_progress(
+    mut reader: impl Read,
+    writer: impl Write,
+    update: impl FnMut(usize),
+) -> io::Result<u64> {
+    io::copy(&mut reader, &mut TransferWriter { writer, update })
+}
+
+struct TransferWriter<W, F> {
+    writer: W,
+    update: F,
+}
+
+impl<W: Write, F: FnMut(usize)> Write for TransferWriter<W, F> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let written = self.writer.write(buf)?;
-        if let Some(bar) = self.progress.lock().as_mut() {
-            let _ = bar.update_to(bar.pb.counter.saturating_add(written));
-        }
+        (self.update)(written);
         Ok(written)
     }
 

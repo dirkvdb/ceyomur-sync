@@ -11,7 +11,7 @@ use tempfile::NamedTempFile;
 use ureq::http::Response;
 use ureq::{Agent, Body};
 
-use crate::progress::Progress;
+use crate::progress::TransferProgress;
 
 mod action;
 mod config;
@@ -45,7 +45,11 @@ fn camera_agent(body_timeout: Duration) -> Agent {
         .into()
 }
 
-pub fn sync(address: SocketAddrV4, output: &Path, progress: &Progress) -> Result<()> {
+pub fn sync(
+    address: SocketAddrV4,
+    output: &Path,
+    mut progress: impl TransferProgress,
+) -> Result<()> {
     let base = format!("http://{address}");
     let agent = camera_agent(Duration::from_secs(300));
 
@@ -71,27 +75,74 @@ pub fn sync(address: SocketAddrV4, output: &Path, progress: &Progress) -> Result
         root.tag_name().name()
     );
 
-    let (mut downloaded, mut skipped, mut failed) = (0, 0, 0);
+    let mut counts = SyncCounts::default();
+    let pending = plan_downloads(entries, output, &mut counts);
+    progress.queued(pending.iter().map(|file| file.name));
+    for (index, file) in pending.iter().enumerate() {
+        progress.started(index);
+        let result = file.download(&agent, &base, output, index, &mut progress);
+        progress.finished(index, &result);
+        counts.record(file.name, result);
+    }
+    counts.finish()?;
+    info::log_battery_status(address);
+    Ok(())
+}
+
+fn plan_downloads<'a, 'input: 'a>(
+    entries: impl Iterator<Item = Node<'a, 'input>>,
+    output: &Path,
+    counts: &mut SyncCounts,
+) -> Vec<Recording<'a>> {
+    let mut pending = Vec::new();
     for entry in entries {
-        let name = field(entry, "NAME").unwrap_or("<missing NAME>");
-        match Recording::from_entry(entry)
-            .and_then(|file| file.download(&agent, &base, output, progress))
-        {
+        let candidate = Recording::from_entry(entry).and_then(|file| {
+            let (_, destination) = file.local_path(output)?;
+            Ok((file.already_present(&destination)?, file))
+        });
+        match candidate {
+            Ok((false, file)) => pending.push(file),
+            Ok((true, _)) => counts.skipped += 1,
+            Err(error) => {
+                counts.record(field(entry, "NAME").unwrap_or("<missing NAME>"), Err(error))
+            }
+        }
+    }
+    pending
+}
+
+#[derive(Default)]
+struct SyncCounts {
+    downloaded: usize,
+    skipped: usize,
+    failed: usize,
+}
+
+impl SyncCounts {
+    fn record(&mut self, name: &str, result: Result<bool>) {
+        match result {
             Ok(true) => {
-                downloaded += 1;
+                self.downloaded += 1;
                 log::info!("Downloaded {name:?}");
             }
-            Ok(false) => skipped += 1,
+            Ok(false) => self.skipped += 1,
             Err(error) => {
-                failed += 1;
+                self.failed += 1;
                 log::error!("Recording {name:?}: {error:#}");
             }
         }
     }
-    log::info!("{downloaded} downloaded, {skipped} already present, {failed} failed");
-    ensure!(failed == 0, "could not sync {failed} recording(s)");
-    info::log_battery_status(address);
-    Ok(())
+
+    fn finish(self) -> Result<()> {
+        let Self {
+            downloaded,
+            skipped,
+            failed,
+        } = self;
+        log::info!("{downloaded} downloaded, {skipped} already present, {failed} failed");
+        ensure!(failed == 0, "could not sync {failed} recording(s)");
+        Ok(())
+    }
 }
 
 fn read_command(agent: &Agent, address: SocketAddrV4, query: &str) -> Result<String> {
@@ -129,6 +180,7 @@ fn get(agent: &Agent, url: &str) -> Result<Response<Body>> {
 }
 
 struct Recording<'a> {
+    name: &'a str,
     path: Vec<&'a str>,
     timestamp: Option<String>,
     size: Option<u64>,
@@ -151,6 +203,7 @@ impl<'a> Recording<'a> {
             .transpose()
             .context("invalid SIZE in file list")?;
         Ok(Self {
+            name,
             path,
             timestamp,
             size,
@@ -162,7 +215,8 @@ impl<'a> Recording<'a> {
         agent: &Agent,
         base: &str,
         output: &Path,
-        progress: &Progress,
+        index: usize,
+        progress: &mut impl TransferProgress,
     ) -> Result<bool> {
         let (directory, destination) = self.local_path(output)?;
         if self.already_present(&destination)? {
@@ -170,7 +224,7 @@ impl<'a> Recording<'a> {
         }
 
         fs::create_dir_all(&directory)?;
-        let temporary = self.fetch(agent, base, &directory, progress)?;
+        let temporary = self.fetch(agent, base, &directory, index, progress)?;
         match temporary.persist_noclobber(&destination) {
             Ok(_) => Ok(true),
             Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
@@ -204,7 +258,8 @@ impl<'a> Recording<'a> {
         agent: &Agent,
         base: &str,
         directory: &Path,
-        progress: &Progress,
+        index: usize,
+        progress: &mut impl TransferProgress,
     ) -> Result<NamedTempFile> {
         let url_path = self
             .path
@@ -217,13 +272,14 @@ impl<'a> Recording<'a> {
             .context("requesting recording")?
             .into_body();
         let size = self.size.or_else(|| body.content_length());
-        let name = self
-            .path
-            .last()
-            .copied()
-            .context("missing recording path")?;
         let bytes = progress
-            .copy(name, size, body.into_reader(), temporary.as_file_mut())
+            .copy(
+                index,
+                self.name,
+                size,
+                body.into_reader(),
+                temporary.as_file_mut(),
+            )
             .context("reading recording")?;
         if let Some(size) = self.size {
             ensure!(bytes == size, "expected {size} bytes, got {bytes}");

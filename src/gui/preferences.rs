@@ -143,7 +143,7 @@ async fn settings_keep_navigation_visible_while_scrolling_themes(
                     preference_error: None,
                     library: Default::default(),
                     settings: Vec::new(),
-                    history: false,
+                    panel: Default::default(),
                 })
             })
         })

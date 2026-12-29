@@ -154,7 +154,7 @@ async fn settings_dialog_tracks_edits_and_escape_discards_them(cx: &mut gpui_kit
                     preference_error: None,
                     library: Default::default(),
                     settings: vec![sample_setting()],
-                    history: false,
+                    panel: Default::default(),
                 })
             })
         })

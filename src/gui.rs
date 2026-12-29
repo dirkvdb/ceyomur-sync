@@ -8,6 +8,7 @@ mod local;
 mod playback;
 mod preferences;
 mod settings_dialog;
+mod transfers;
 mod worker;
 
 use crate::camera::{gallery::Entry, settings::Setting};
@@ -38,6 +39,7 @@ enum Action {
     Next,
     Cancel,
     History,
+    Transfers,
 }
 
 impl Action {
@@ -48,10 +50,15 @@ impl Action {
             Self::Scan => "Load camera page",
             Self::Previous => "Previous",
             Self::Next => "Next",
-            Self::Cancel => "Close",
+            Self::Cancel => "Back to files",
             Self::History => "Activity",
+            Self::Transfers => "Transfers",
             _ => unreachable!("not a navigation control"),
         }
+    }
+
+    fn is_panel_navigation(self) -> bool {
+        matches!(self, Self::Cancel | Self::History | Self::Transfers)
     }
 
     fn label(self) -> &'static str {
@@ -69,6 +76,14 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Panel {
+    #[default]
+    Files,
+    History,
+    Transfers,
+}
+
 enum Event {
     Connection(activity::Connection),
     Session(Sender<worker::Job>),
@@ -77,6 +92,7 @@ enum Event {
     File(Entry),
     Listed(usize, tempfile::TempDir),
     Settings(Vec<Setting>),
+    Transfer(transfers::Update),
     Done(Result<String, String>),
 }
 
@@ -112,7 +128,7 @@ struct Dashboard {
     preference_error: Option<String>,
     library: Library,
     settings: Vec<Setting>,
-    history: bool,
+    panel: Panel,
 }
 
 fn camera_label(args: &Args) -> String {
@@ -180,14 +196,17 @@ impl Dashboard {
             }
             Event::Settings(values) => self.settings = values,
             Event::Message(line) => self.activity.push(line),
-            Event::Done(result) => {
-                if result.is_err() && self.library.cache.is_none() {
-                    self.library.entries.clear();
-                }
-                self.activity.finish(result);
-                self.camera = camera_label(&self.args);
-            }
+            Event::Transfer(update) => self.activity.update_transfers(update),
+            Event::Done(result) => self.finish_operation(result),
         }
+    }
+
+    fn finish_operation(&mut self, result: Result<String, String>) {
+        if result.is_err() && self.library.cache.is_none() {
+            self.library.entries.clear();
+        }
+        self.activity.finish(result);
+        self.camera = camera_label(&self.args);
     }
 
     fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -209,30 +228,33 @@ impl Dashboard {
     }
 
     fn start(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.activity.busy {
+        if self.activity.busy && !action.is_panel_navigation() {
             return;
         }
         cx.notify();
         match action {
             Action::Disconnect => self.disconnect(),
             Action::Browse => self.browse(cx),
-            Action::History => self.history = true,
-            Action::Cancel => self.history = false,
-            Action::Previous | Action::Next => {
-                let page = if action == Action::Previous {
-                    self.library.page.saturating_sub(1)
-                } else {
-                    self.library.page + 1
-                };
-                let source = if self.library.local {
-                    Action::Local
-                } else {
-                    Action::Scan
-                };
-                self.run(source, page);
-            }
+            Action::History => self.panel = Panel::History,
+            Action::Transfers => self.panel = Panel::Transfers,
+            Action::Cancel => self.panel = Panel::Files,
+            Action::Previous | Action::Next => self.change_page(action),
             _ => self.run(action, 0),
         }
+    }
+
+    fn change_page(&mut self, action: Action) {
+        let page = if action == Action::Previous {
+            self.library.page.saturating_sub(1)
+        } else {
+            self.library.page + 1
+        };
+        let source = if self.library.local {
+            Action::Local
+        } else {
+            Action::Scan
+        };
+        self.run(source, page);
     }
 
     fn run(&mut self, action: Action, page: usize) {
@@ -243,12 +265,16 @@ impl Dashboard {
             action,
             Action::Local | Action::Connect | Action::Scan | Action::Sync | Action::Setup
         ) {
-            self.history = false;
+            self.panel = Panel::Files;
             self.library = Library {
                 page,
                 local: action == Action::Local,
                 ..Default::default()
             };
+        }
+        if action == Action::Sync {
+            self.panel = Panel::Transfers;
+            self.activity.transfers = Some(transfers::Transfers::Preparing);
         }
         let job = worker::Job {
             action,
@@ -356,7 +382,7 @@ pub(super) fn open(matches: &ArgMatches) -> Result<()> {
                         events,
                         activity: Activity::default(),
                         settings: Vec::new(),
-                        history: false,
+                        panel: Panel::Files,
                         library: Library::default(),
                     };
                     view.initialize_preferences(window, cx);
@@ -411,7 +437,7 @@ fn errors_clear_only_partial_listings() {
         preference_error: None,
         library: Library::default(),
         settings: Vec::new(),
-        history: false,
+        panel: Panel::Files,
     };
     let entry = Entry {
         name: "photo.jpg".into(),

@@ -1,4 +1,4 @@
-use super::{Action, Dashboard, Entry, activity::Connection, local, playback};
+use super::{Action, Dashboard, Entry, Panel, activity::Connection, local, playback};
 use crate::camera::gallery::{PAGE_SIZE, State};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName as AssetIcon;
@@ -23,28 +23,30 @@ impl Render for Dashboard {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.title_bar(cx))
-            .child(v_flex().flex_1().min_h_0().px_4().pb_4().map(|body| {
-                if self.history {
-                    body.pt_3().child(self.history_panel(cx))
-                } else {
-                    body.child(self.gallery(cx))
-                }
-            }))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .px_4()
+                    .pb_4()
+                    .map(|body| match self.panel {
+                        Panel::Files => body.child(self.gallery(cx)),
+                        Panel::History => body.pt_3().child(self.history_panel(cx)),
+                        Panel::Transfers => body.pt_3().child(self.transfers_panel(cx)),
+                    }),
+            )
             .child(self.status_bar(cx))
     }
 }
 
 impl Dashboard {
-    fn button(&self, action: Action, cx: &mut Context<Self>) -> Button {
+    pub(super) fn button(&self, action: Action, cx: &mut Context<Self>) -> Button {
         Button::new(("command", action as usize))
             .small()
             .label(action.label())
             .when_some(command_icon(action), |button, icon| button.icon(icon))
-            .disabled(self.activity.busy)
-            .when(
-                matches!(action, Action::History | Action::Cancel),
-                |button| button.ghost(),
-            )
+            .disabled(self.activity.busy && !action.is_panel_navigation())
+            .when(action.is_panel_navigation(), |button| button.ghost())
             .on_click(cx.listener(move |view, _, _, cx| view.start(action, cx)))
     }
 
@@ -81,11 +83,7 @@ impl Dashboard {
         } else {
             cx.theme().foreground
         };
-        let details = if self.history {
-            Action::Cancel
-        } else {
-            Action::History
-        };
+
         StatusBar::new()
             .child(
                 h_flex()
@@ -106,8 +104,12 @@ impl Dashboard {
                             .child(self.activity.lines.front().cloned().unwrap_or_default()),
                     ),
             )
-            .when(details == Action::History, |bar| {
-                bar.right(self.button(details, cx))
+            .when(
+                self.panel != Panel::Transfers && self.activity.transfers.is_some(),
+                |bar| bar.right(self.button(Action::Transfers, cx)),
+            )
+            .when(self.panel != Panel::History, |bar| {
+                bar.right(self.button(Action::History, cx))
             })
     }
 
@@ -426,7 +428,7 @@ async fn only_saved_movies_open_playback_and_escape_dismisses_errors(
                         ..Default::default()
                     },
                     settings: Vec::new(),
-                    history: false,
+                    panel: Panel::Files,
                 })
             })
         })
@@ -451,7 +453,7 @@ async fn only_saved_movies_open_playback_and_escape_dismisses_errors(
     .unwrap();
 }
 
-fn format_size(bytes: u64) -> String {
+pub(super) fn format_size(bytes: u64) -> String {
     match bytes {
         0..1000 => format!("{bytes} B"),
         1000..1_000_000 => format!("{} KB", bytes / 1000),

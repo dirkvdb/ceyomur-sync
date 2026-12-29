@@ -1,15 +1,31 @@
-use std::{net::SocketAddrV4, path::Path};
+use std::{
+    io::{self, Read, Write},
+    net::SocketAddrV4,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use async_channel::Sender;
 
-use super::{Action, Event, activity::Connection, local};
+use super::{
+    Action, Event,
+    activity::Connection,
+    local,
+    transfers::{FileState, Update},
+};
 use crate::camera::{
     self,
     gallery::{self, Entry, PAGE_SIZE, State},
     settings::{self, Setting},
 };
-use crate::{Args, Progress, setup};
+use crate::{
+    Args,
+    progress::{TransferProgress, copy_with_progress},
+    setup,
+};
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(super) struct Job {
     pub action: Action,
@@ -116,13 +132,19 @@ impl Job {
         let cache = tempfile::tempdir()?;
         if self.action == Action::Sync {
             std::fs::create_dir_all(output)?;
-            camera::sync(address, output, &Progress::new())?;
+            camera::sync(address, output, self)?;
         }
         let total = gallery::list(address, output, self.page, cache.path(), |entry| {
             let _ = self.events.try_send(Event::File(entry));
         })?;
         self.events.send_blocking(Event::Listed(total, cache))?;
         Ok(format!("{total} files on camera"))
+    }
+
+    fn transfer_state(&self, index: usize, state: FileState) {
+        let _ = self
+            .events
+            .try_send(Event::Transfer(Update::File(index, state)));
     }
 
     fn list_local(&self) -> Result<String> {
@@ -135,6 +157,52 @@ impl Job {
         self.events
             .send_blocking(Event::Listed(files.len(), cache))?;
         Ok(format!("{} files on this computer", files.len()))
+    }
+}
+
+impl TransferProgress for &Job {
+    fn queued<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
+        let _ = self.events.try_send(Event::Transfer(Update::Queue(
+            names.map(Into::into).collect(),
+        )));
+    }
+
+    fn started(&mut self, index: usize) {
+        self.transfer_state(index, FileState::Starting);
+    }
+
+    fn copy(
+        &mut self,
+        index: usize,
+        _name: &str,
+        size: Option<u64>,
+        reader: impl Read,
+        writer: impl Write,
+    ) -> io::Result<u64> {
+        let publish = |bytes| self.transfer_state(index, FileState::Downloading { bytes, size });
+        let mut bytes = 0;
+        let mut last_update = Instant::now();
+        publish(bytes);
+        let result = copy_with_progress(reader, writer, |written| {
+            bytes += written as u64;
+            if last_update.elapsed() >= PROGRESS_INTERVAL {
+                publish(bytes);
+                last_update = Instant::now();
+            }
+        });
+        if bytes > 0 {
+            publish(bytes);
+        }
+        result
+    }
+
+    fn finished(&mut self, index: usize, result: &Result<bool>) {
+        let state = match result {
+            Ok(true) => FileState::Saved,
+            Ok(false) => FileState::AlreadyPresent,
+            Err(_) => FileState::Failed,
+        };
+        self.transfer_state(index, state);
     }
 }
 
@@ -190,6 +258,127 @@ fn camera_session_serves_another_page_until_disconnected() {
         matches!(received.recv_blocking(), Ok(Event::Done(Ok(message))) if message == "Camera disconnected")
     );
     camera.join().unwrap();
+}
+
+#[test]
+fn sync_reports_pending_files_and_bytes_before_finishing_each_download() {
+    use clap::Parser;
+    use std::{net::TcpListener, sync::mpsc, thread};
+
+    let output = tempfile::tempdir().unwrap();
+    let folder = output.path().join("DCIM/MOVIE");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("saved.JPG"), b"yes").unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let std::net::SocketAddr::V4(address) = server.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let (release, chunks) = mpsc::channel();
+    let camera = thread::spawn(move || serve_sync_recordings(&server, &chunks));
+    let (events, received) = async_channel::unbounded();
+    let job = Job {
+        action: Action::Sync,
+        args: Args::parse_from(["test", output.path().to_str().unwrap()]),
+        events,
+        settings: Vec::new(),
+        page: 0,
+    };
+    let worker = thread::spawn(move || camera::sync(address, &job.args.output, &job));
+    let next = || {
+        received
+            .recv_blocking()
+            .expect("sync event before worker exits")
+    };
+    let Event::Transfer(Update::Queue(names)) = next() else {
+        panic!("expected the queue before any file updates");
+    };
+    assert_eq!(names, ["new.JPG", "short.JPG"]);
+    assert!(matches!(
+        next(),
+        Event::Transfer(Update::File(0, FileState::Starting))
+    ));
+    assert!(matches!(
+        next(),
+        Event::Transfer(Update::File(
+            0,
+            FileState::Downloading {
+                bytes: 0,
+                size: Some(32768)
+            }
+        ))
+    ));
+    thread::sleep(PROGRESS_INTERVAL);
+    release.send(()).unwrap();
+    assert!(matches!(
+        next(),
+        Event::Transfer(Update::File(
+            0,
+            FileState::Downloading {
+                bytes: 1..=16384,
+                size: Some(32768)
+            }
+        ))
+    ));
+    assert!(!folder.join("new.JPG").exists());
+    release.send(()).unwrap();
+    let changes: Vec<_> = std::iter::from_fn(|| received.recv_blocking().ok()).collect();
+    assert!(
+        changes
+            .iter()
+            .any(|event| matches!(event, Event::Transfer(Update::File(0, FileState::Saved))))
+    );
+    assert!(matches!(
+        changes.last(),
+        Some(Event::Transfer(Update::File(1, FileState::Failed)))
+    ));
+    assert!(worker.join().unwrap().is_err());
+    camera.join().unwrap();
+    assert_eq!(std::fs::read(folder.join("saved.JPG")).unwrap(), b"yes");
+    assert_eq!(std::fs::read(folder.join("new.JPG")).unwrap().len(), 32768);
+    assert!(!folder.join("short.JPG").exists());
+}
+
+#[cfg(test)]
+fn serve_sync_recordings(server: &std::net::TcpListener, chunks: &std::sync::mpsc::Receiver<()>) {
+    use std::io::{BufRead, BufReader};
+
+    let listing = concat!(
+        "<LIST><File><NAME>saved.JPG</NAME><SIZE>3</SIZE></File>",
+        "<File><NAME>new.JPG</NAME></File>",
+        "<File><NAME>short.JPG</NAME><SIZE>5</SIZE></File></LIST>"
+    );
+    for (path, len) in [
+        ("/?custom=1&cmd=3015", listing.len()),
+        ("/DCIM/MOVIE/new.JPG", 32768),
+        ("/DCIM/MOVIE/short.JPG", 1),
+    ] {
+        let (mut client, _) = server.accept().unwrap();
+        let mut lines = BufReader::new(&client).lines();
+        assert_eq!(
+            lines.next().unwrap().unwrap(),
+            format!("GET {path} HTTP/1.1")
+        );
+        for header in lines {
+            if header.unwrap().is_empty() {
+                break;
+            }
+        }
+        write!(
+            client,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n"
+        )
+        .unwrap();
+        match path {
+            "/DCIM/MOVIE/new.JPG" => {
+                for _ in 0..2 {
+                    chunks.recv_timeout(Duration::from_secs(5)).unwrap();
+                    client.write_all(&[0; 16384]).unwrap();
+                }
+            }
+            "/DCIM/MOVIE/short.JPG" => client.write_all(b"x").unwrap(),
+            _ => client.write_all(listing.as_bytes()).unwrap(),
+        }
+    }
 }
 
 fn local_entry(path: &Path, cache: &Path) -> Entry {
